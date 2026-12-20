@@ -1,0 +1,267 @@
+package com.nasari.navegador;
+
+import android.app.Activity;
+import android.app.PictureInPictureParams;
+import android.content.Intent;
+import android.content.res.Configuration;
+import android.graphics.Color;
+import android.media.MediaPlayer;
+import android.net.Uri;
+import android.os.Bundle;
+import android.util.Rational;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.MediaController;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.VideoView;
+
+import java.util.List;
+
+/** Reproductor propio: velocidad, ventana flotante, repetir y lista de Mis videos. */
+public class PlayerActivity extends Activity {
+
+    public static final String EXTRA_TITLE = "titulo";
+    private static final float[] SPEEDS = {0.5f, 1f, 1.25f, 1.5f, 2f};
+
+    private Ui ui;
+    private VideoView video;
+    private MediaPlayer player;
+    private float speed = 1f;
+    private boolean repeat = false;
+    private LinearLayout below;
+    private FrameLayout videoBox;
+    private Uri uri;
+    private final Button[] speedButtons = new Button[SPEEDS.length];
+    private Button repeatBtn;
+    private TextView titleView;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        ui = Ui.get(this);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(ui.bg);
+        root.setFitsSystemWindows(true);
+
+        videoBox = new FrameLayout(this);
+        videoBox.setBackgroundColor(Color.BLACK);
+        video = new VideoView(this);
+        FrameLayout.LayoutParams vlp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        vlp.gravity = Gravity.CENTER;
+        videoBox.addView(video, vlp);
+        MediaController mc = new MediaController(this);
+        mc.setAnchorView(videoBox);
+        video.setMediaController(mc);
+        video.setOnPreparedListener(mp -> {
+            player = mp;
+            mp.setLooping(repeat);
+            applySpeed();
+            video.start();
+        });
+        video.setOnCompletionListener(mp -> {
+            if (!repeat) mc.show(0);
+        });
+        video.setOnErrorListener((mp, what, extra) -> {
+            ui.dialog(this).setTitle("No se puede reproducir")
+                    .setMessage("Este formato no lo reproduce el teléfono. Prueba con \"Abrir con otra app\" en Descargas.")
+                    .setPositiveButton("OK", null).show();
+            return true;
+        });
+        root.addView(videoBox, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 240)));
+
+        ScrollView scroll = new ScrollView(this);
+        below = new LinearLayout(this);
+        below.setOrientation(LinearLayout.VERTICAL);
+        below.setPadding(0, 0, 0, Ui.dp(this, 24));
+        scroll.addView(below);
+        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        titleView = ui.label(this, "", 18, ui.text);
+        titleView.setTypeface(titleView.getTypeface(), android.graphics.Typeface.BOLD);
+        titleView.setPadding(Ui.dp(this, 16), Ui.dp(this, 14), Ui.dp(this, 16), Ui.dp(this, 4));
+        below.addView(titleView);
+
+        below.addView(ui.sectionTitle(this, "Velocidad"));
+        LinearLayout speeds = new LinearLayout(this);
+        speeds.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 12), 0);
+        for (int i = 0; i < SPEEDS.length; i++) {
+            final float s = SPEEDS[i];
+            Button b = ui.flatButton(this, (s == (int) s ? String.valueOf((int) s) : String.valueOf(s)) + "×", ui.text);
+            b.setOnClickListener(v -> {
+                speed = s;
+                applySpeed();
+            });
+            speedButtons[i] = b;
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, Ui.dp(this, 44), 1f);
+            lp.setMargins(Ui.dp(this, 3), 0, Ui.dp(this, 3), 0);
+            speeds.addView(b, lp);
+        }
+        below.addView(speeds);
+
+        LinearLayout tools = new LinearLayout(this);
+        tools.setPadding(Ui.dp(this, 12), Ui.dp(this, 16), Ui.dp(this, 12), 0);
+        Button pip = tool("Flotante");
+        pip.setOnClickListener(v -> enterPip());
+        repeatBtn = tool("Repetir");
+        repeatBtn.setOnClickListener(v -> {
+            repeat = !repeat;
+            if (player != null) player.setLooping(repeat);
+            paintButtons();
+        });
+        Button share = tool("Compartir");
+        share.setOnClickListener(v -> {
+            if (uri == null) return;
+            Intent s = new Intent(Intent.ACTION_SEND).setType("video/*").putExtra(Intent.EXTRA_STREAM, uri)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(s, "Compartir"));
+        });
+        Button rotate = tool("Girar");
+        rotate.setOnClickListener(v -> setRequestedOrientation(
+                getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE
+                        ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                        : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE));
+        tools.addView(pip, toolLp());
+        tools.addView(repeatBtn, toolLp());
+        tools.addView(rotate, toolLp());
+        tools.addView(share, toolLp());
+        below.addView(tools);
+
+        below.addView(ui.sectionTitle(this, "Mis videos"));
+        setContentView(root);
+        ui.applyWindow(this);
+        paintButtons();
+        root.setVisibility(View.INVISIBLE);
+        Lock.require(this, () -> {
+            root.setVisibility(View.VISIBLE);
+            fillLibrary();
+            play(getIntent());
+        });
+    }
+
+    private Button tool(String label) {
+        Button b = ui.flatButton(this, label, ui.text);
+        b.setBackground(Ui.round(ui.card, Ui.dp(this, 12)));
+        return b;
+    }
+
+    private LinearLayout.LayoutParams toolLp() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, Ui.dp(this, 56), 1f);
+        lp.setMargins(Ui.dp(this, 4), 0, Ui.dp(this, 4), 0);
+        return lp;
+    }
+
+    private void fillLibrary() {
+        List<Db.Item> done = Db.get(this).completed();
+        if (done.isEmpty()) {
+            TextView t = ui.label(this, "Aquí aparecen los videos que descargues.", 14, ui.muted);
+            t.setPadding(Ui.dp(this, 18), 0, Ui.dp(this, 18), 0);
+            below.addView(t);
+            return;
+        }
+        for (Db.Item it : done) {
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 16), Ui.dp(this, 8));
+            row.setMinimumHeight(Ui.dp(this, 56));
+            TextView icon = ui.label(this, it.mime != null && it.mime.startsWith("audio/") ? "♪" : "▶", 16, ui.accentText);
+            icon.setGravity(Gravity.CENTER);
+            icon.setBackground(Ui.round(ui.field, Ui.dp(this, 8)));
+            row.addView(icon, new LinearLayout.LayoutParams(Ui.dp(this, 64), Ui.dp(this, 40)));
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            col.setPadding(Ui.dp(this, 12), 0, 0, 0);
+            TextView name = ui.label(this, it.name, 14, ui.text);
+            name.setSingleLine(true);
+            name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            col.addView(name);
+            col.addView(ui.label(this, Ui.size(it.total), 12, ui.muted));
+            row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            row.setOnClickListener(v -> play(new Intent().setData(Uri.parse(it.outUri)).putExtra(EXTRA_TITLE, it.name)));
+            below.addView(row);
+        }
+    }
+
+    private void play(Intent i) {
+        if (i == null || i.getData() == null) return;
+        uri = i.getData();
+        String t = i.getStringExtra(EXTRA_TITLE);
+        if (t == null) t = uri.getLastPathSegment();
+        titleView.setText(t);
+        player = null;
+        video.setVideoURI(uri);
+        paintButtons();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        play(intent);
+    }
+
+    private void applySpeed() {
+        if (player != null) {
+            try {
+                boolean wasPlaying = player.isPlaying();
+                player.setPlaybackParams(player.getPlaybackParams().setSpeed(speed));
+                if (!wasPlaying) player.pause();
+            } catch (Exception ignored) {
+            }
+        }
+        paintButtons();
+    }
+
+    private void paintButtons() {
+        for (int i = 0; i < SPEEDS.length; i++) {
+            boolean on = SPEEDS[i] == speed;
+            speedButtons[i].setBackground(Ui.round(on ? ui.accent : ui.card, Ui.dp(this, 10)));
+            speedButtons[i].setTextColor(on ? ui.onAccent : ui.text);
+        }
+        repeatBtn.setBackground(Ui.round(repeat ? ui.accent : ui.card, Ui.dp(this, 12)));
+        repeatBtn.setTextColor(repeat ? ui.onAccent : ui.text);
+    }
+
+    private void enterPip() {
+        int w = 16, h = 9;
+        if (player != null && player.getVideoWidth() > 0 && player.getVideoHeight() > 0) {
+            w = player.getVideoWidth();
+            h = player.getVideoHeight();
+            double r = (double) w / h;
+            if (r > 2.39) { w = 239; h = 100; }
+            if (r < 1 / 2.39) { w = 100; h = 239; }
+        }
+        try {
+            enterPictureInPictureMode(new PictureInPictureParams.Builder().setAspectRatio(new Rational(w, h)).build());
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (video.isPlaying()) enterPip();
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean inPip, Configuration newConfig) {
+        super.onPictureInPictureModeChanged(inPip, newConfig);
+        Ui.gone((View) below.getParent(), inPip);
+        videoBox.getLayoutParams().height = inPip ? ViewGroup.LayoutParams.MATCH_PARENT : Ui.dp(this, 240);
+        videoBox.requestLayout();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (isInPictureInPictureMode()) return;
+        boolean land = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE;
+        Ui.gone((View) below.getParent(), land);
+        videoBox.getLayoutParams().height = land ? ViewGroup.LayoutParams.MATCH_PARENT : Ui.dp(this, 240);
+        videoBox.requestLayout();
+    }
+}

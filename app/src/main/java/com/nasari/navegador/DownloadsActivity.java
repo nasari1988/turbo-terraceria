@@ -1,0 +1,363 @@
+package com.nasari.navegador;
+
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.format.DateUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.BaseAdapter;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+
+/** Lista de descargas al estilo de Chrome. */
+public class DownloadsActivity extends Activity {
+
+    private Ui ui;
+    private final List<Object> rows = new ArrayList<>(); // String = encabezado de fecha, Db.Item = descarga
+    private Adapter adapter;
+    private TextView empty;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable refresher = new Runnable() {
+        @Override
+        public void run() {
+            reload();
+            handler.postDelayed(this, 1000);
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        ui = Ui.get(this);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(ui.bg);
+        root.setFitsSystemWindows(true);
+
+        LinearLayout bar = ui.topBar(this, "Descargas");
+        Button clear = ui.flatButton(this, "Borrar lista", ui.accentText);
+        clear.setOnClickListener(v -> confirmClear());
+        bar.addView(clear, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 48)));
+        root.addView(bar);
+
+        TextView folder = ui.label(this, "Carpeta: " + Storage.folderLabel(this)
+                + (Prefs.bool(this, Prefs.WIFI_ONLY, false) ? " · Solo con Wi‑Fi" : ""), 12, ui.muted);
+        folder.setPadding(Ui.dp(this, 16), Ui.dp(this, 10), Ui.dp(this, 16), Ui.dp(this, 6));
+        root.addView(folder);
+
+        ListView list = new ListView(this);
+        list.setDivider(null);
+        adapter = new Adapter();
+        list.setAdapter(adapter);
+        list.setOnItemClickListener((p, v, pos, id) -> {
+            Object o = rows.get(pos);
+            if (o instanceof Db.Item) tap((Db.Item) o);
+        });
+        list.setOnItemLongClickListener((p, v, pos, id) -> {
+            Object o = rows.get(pos);
+            if (o instanceof Db.Item) options((Db.Item) o);
+            return true;
+        });
+        empty = ui.label(this, "Todavía no hay descargas.\nToca el botón Videos en una página para empezar.", 15, ui.muted);
+        empty.setGravity(Gravity.CENTER);
+        empty.setPadding(Ui.dp(this, 24), Ui.dp(this, 60), Ui.dp(this, 24), 0);
+        root.addView(empty);
+        root.addView(list, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        setContentView(root);
+        ui.applyWindow(this);
+        root.setVisibility(View.INVISIBLE);
+        Lock.require(this, () -> root.setVisibility(View.VISIBLE));
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        handler.post(refresher);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        handler.removeCallbacks(refresher);
+    }
+
+    private void reload() {
+        rows.clear();
+        String lastHeader = null;
+        boolean anyActive = false;
+        List<Db.Item> items = Db.get(this).items();
+        for (Db.Item it : items) {
+            if (it.active() || it.status == Db.PAUSED) {
+                if (!anyActive) {
+                    rows.add("En curso");
+                    anyActive = true;
+                }
+                rows.add(it);
+            }
+        }
+        for (Db.Item it : items) {
+            if (it.active() || it.status == Db.PAUSED) continue;
+            String h = header(it.finished > 0 ? it.finished : it.created);
+            if (!h.equals(lastHeader)) {
+                rows.add(h);
+                lastHeader = h;
+            }
+            rows.add(it);
+        }
+        Ui.gone(empty, !items.isEmpty());
+        adapter.notifyDataSetChanged();
+    }
+
+    private String header(long t) {
+        if (DateUtils.isToday(t)) return "Hoy";
+        if (DateUtils.isToday(t + DateUtils.DAY_IN_MILLIS)) return "Ayer";
+        return new SimpleDateFormat("d 'de' MMMM", new Locale("es", "MX")).format(new Date(t));
+    }
+
+    private String status(Db.Item it) {
+        String host = it.page != null ? AdBlocker.host(it.page) : AdBlocker.host(it.url);
+        switch (it.status) {
+            case Db.DONE:
+                return Ui.size(it.total) + (host != null ? " · " + host : "") + " · "
+                        + new SimpleDateFormat("HH:mm", Locale.US).format(new Date(it.finished));
+            case Db.RUNNING:
+                if (it.segTotal > 0) return it.segDone + " de " + it.segTotal + " partes · " + (it.segDone * 100 / it.segTotal) + "%";
+                if (it.total > 0) return Ui.size(it.done) + " de " + Ui.size(it.total) + " · " + (it.done * 100 / it.total) + "%";
+                return Ui.size(it.done);
+            case Db.PAUSED:
+                return "En pausa · " + (it.total > 0 ? (it.done * 100 / it.total) + "%" : Ui.size(it.done)) + " · toca para seguir";
+            case Db.WAITING_WIFI:
+                return "Esperando Wi‑Fi";
+            case Db.RETRYING:
+                return it.error != null ? it.error : "Reintentando…";
+            case Db.FAILED:
+                return "Falló · " + (it.error != null ? it.error : "toca para reintentar");
+            default:
+                return "En cola";
+        }
+    }
+
+    private void tap(Db.Item it) {
+        if (it.status == Db.DONE) open(it);
+        else if (it.status == Db.PAUSED || it.status == Db.FAILED) DownloadService.command(this, DownloadService.ACT_RESUME, it.id);
+        else if (it.active()) DownloadService.command(this, DownloadService.ACT_PAUSE, it.id);
+    }
+
+    private void open(Db.Item it) {
+        startActivity(new Intent(this, PlayerActivity.class).setData(Uri.parse(it.outUri))
+                .putExtra(PlayerActivity.EXTRA_TITLE, it.name)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+    }
+
+    private void share(Db.Item it) {
+        Intent s = new Intent(Intent.ACTION_SEND).setType(it.mime != null ? it.mime : "video/*")
+                .putExtra(Intent.EXTRA_STREAM, Uri.parse(it.outUri)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startActivity(Intent.createChooser(s, "Compartir"));
+    }
+
+    private void options(final Db.Item it) {
+        final List<String> labels = new ArrayList<>();
+        final List<Runnable> actions = new ArrayList<>();
+        if (it.status == Db.DONE) {
+            labels.add("Ver");
+            actions.add(() -> open(it));
+            labels.add("Compartir");
+            actions.add(() -> share(it));
+            labels.add("Abrir con otra app");
+            actions.add(() -> {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(it.outUri), it.mime)
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+                } catch (Exception e) {
+                    Toast.makeText(this, "No hay otra app para abrirlo", Toast.LENGTH_SHORT).show();
+                }
+            });
+        } else if (it.active()) {
+            labels.add("Pausar");
+            actions.add(() -> DownloadService.command(this, DownloadService.ACT_PAUSE, it.id));
+        } else {
+            labels.add("Reanudar");
+            actions.add(() -> DownloadService.command(this, DownloadService.ACT_RESUME, it.id));
+        }
+        labels.add("Copiar enlace");
+        actions.add(() -> {
+            ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("enlace", it.url));
+            Toast.makeText(this, "Enlace copiado", Toast.LENGTH_SHORT).show();
+        });
+        if (it.status == Db.DONE || it.status == Db.FAILED) {
+            labels.add("Quitar de la lista (el archivo se queda)");
+            actions.add(() -> {
+                Db.get(this).hide(it.id);
+                reload();
+            });
+        }
+        if (it.status == Db.DONE) {
+            labels.add("Borrar archivo del teléfono");
+            actions.add(() -> ui.dialog(this).setTitle("¿Borrar el archivo?")
+                    .setMessage(it.name + "\n\nSe borra del teléfono y no se puede deshacer.")
+                    .setPositiveButton("Borrar", (d, w) -> {
+                        Storage.delete(this, it.outUri);
+                        Db.get(this).delete(it.id);
+                        reload();
+                    })
+                    .setNegativeButton("Cancelar", null).show());
+        } else {
+            labels.add("Cancelar descarga");
+            actions.add(() -> DownloadService.command(this, DownloadService.ACT_CANCEL, it.id));
+        }
+        ui.dialog(this).setTitle(it.name)
+                .setItems(labels.toArray(new String[0]), (d, w) -> actions.get(w).run())
+                .show();
+    }
+
+    private void confirmClear() {
+        final CheckBox failed = new CheckBox(ui.dialogContext(this));
+        failed.setText("Incluir descargas que fallaron");
+        failed.setChecked(true);
+        LinearLayout box = new LinearLayout(ui.dialogContext(this));
+        box.setPadding(Ui.dp(this, 20), Ui.dp(this, 8), Ui.dp(this, 20), 0);
+        box.addView(failed);
+        ui.dialog(this).setTitle("¿Borrar la lista de descargas?")
+                .setMessage("Solo se borra el historial de esta pantalla. Tus videos se quedan en la carpeta "
+                        + "y los sigues viendo en Galería o Archivos. Las descargas en curso no se tocan.")
+                .setView(box)
+                .setPositiveButton("Borrar lista", (d, w) -> {
+                    Db.get(this).clearList(failed.isChecked());
+                    reload();
+                })
+                .setNegativeButton("Cancelar", null).show();
+    }
+
+    private class Adapter extends BaseAdapter {
+        @Override
+        public int getCount() {
+            return rows.size();
+        }
+
+        @Override
+        public Object getItem(int position) {
+            return rows.get(position);
+        }
+
+        @Override
+        public long getItemId(int position) {
+            return position;
+        }
+
+        @Override
+        public int getViewTypeCount() {
+            return 2;
+        }
+
+        @Override
+        public int getItemViewType(int position) {
+            return rows.get(position) instanceof String ? 0 : 1;
+        }
+
+        @Override
+        public boolean isEnabled(int position) {
+            return rows.get(position) instanceof Db.Item;
+        }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            Object o = rows.get(position);
+            if (o instanceof String) {
+                TextView t = convertView instanceof TextView ? (TextView) convertView : ui.sectionTitle(DownloadsActivity.this, "");
+                t.setText((String) o);
+                return t;
+            }
+            Db.Item it = (Db.Item) o;
+            Row r;
+            if (convertView != null && convertView.getTag() instanceof Row) {
+                r = (Row) convertView.getTag();
+            } else {
+                r = new Row();
+                convertView = r.view;
+            }
+            r.bind(it);
+            return convertView;
+        }
+    }
+
+    private class Row {
+        final LinearLayout view;
+        final TextView icon, title, sub;
+        final ProgressBar bar;
+
+        Row() {
+            view = new LinearLayout(DownloadsActivity.this);
+            view.setOrientation(LinearLayout.HORIZONTAL);
+            view.setGravity(Gravity.CENTER_VERTICAL);
+            view.setPadding(Ui.dp(DownloadsActivity.this, 16), Ui.dp(DownloadsActivity.this, 10),
+                    Ui.dp(DownloadsActivity.this, 16), Ui.dp(DownloadsActivity.this, 10));
+            view.setMinimumHeight(Ui.dp(DownloadsActivity.this, 64));
+            icon = ui.label(DownloadsActivity.this, "▶", 16, ui.accentText);
+            icon.setGravity(Gravity.CENTER);
+            icon.setBackground(Ui.round(ui.field, Ui.dp(DownloadsActivity.this, 8)));
+            view.addView(icon, new LinearLayout.LayoutParams(Ui.dp(DownloadsActivity.this, 42), Ui.dp(DownloadsActivity.this, 42)));
+            LinearLayout col = new LinearLayout(DownloadsActivity.this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            col.setPadding(Ui.dp(DownloadsActivity.this, 12), 0, 0, 0);
+            title = ui.label(DownloadsActivity.this, "", 15, ui.text);
+            title.setSingleLine(true);
+            title.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+            sub = ui.label(DownloadsActivity.this, "", 12, ui.muted);
+            sub.setMaxLines(2);
+            bar = new ProgressBar(DownloadsActivity.this, null, android.R.attr.progressBarStyleHorizontal);
+            bar.setMax(1000);
+            bar.setProgressTintList(android.content.res.ColorStateList.valueOf(ui.accent));
+            col.addView(title);
+            col.addView(sub);
+            col.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(DownloadsActivity.this, 6)));
+            view.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            TextView more = ui.label(DownloadsActivity.this, "⋮", 22, ui.muted);
+            more.setGravity(Gravity.CENTER);
+            view.addView(more, new LinearLayout.LayoutParams(Ui.dp(DownloadsActivity.this, 40), Ui.dp(DownloadsActivity.this, 48)));
+            view.setTag(this);
+            more.setOnClickListener(v -> {
+                Object it = more.getTag();
+                if (it instanceof Db.Item) options((Db.Item) it);
+            });
+            this.more = more;
+        }
+
+        final TextView more;
+
+        void bind(Db.Item it) {
+            more.setTag(it);
+            title.setText(it.name);
+            sub.setText(status(it));
+            sub.setTextColor(it.status == Db.FAILED ? 0xFFC62828 : ui.muted);
+            boolean showBar = it.active() || it.status == Db.PAUSED;
+            Ui.gone(bar, !showBar);
+            if (showBar) {
+                boolean known = it.segTotal > 0 || it.total > 0;
+                bar.setIndeterminate(!known && it.status == Db.RUNNING);
+                if (it.segTotal > 0) bar.setProgress(it.segDone * 1000 / it.segTotal);
+                else if (it.total > 0) bar.setProgress((int) (it.done * 1000 / it.total));
+                else bar.setProgress(0);
+            }
+            boolean audio = it.mime != null && it.mime.startsWith("audio/");
+            icon.setText(it.status == Db.FAILED ? "!" : it.status == Db.PAUSED ? "Ⅱ" : audio ? "♪" : "▶");
+        }
+    }
+}

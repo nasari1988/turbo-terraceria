@@ -18,20 +18,26 @@ import java.util.HashSet;
 import java.util.Set;
 
 /**
- * Bloqueador de anuncios por dominio.
- * Trae una lista base integrada y, en segundo plano, descarga la lista
- * pública de StevenBlack (anuncios y rastreadores) y la guarda una semana.
+ * Bloqueador de anuncios por dominio con dos niveles:
+ * estándar (1 lista) y agresivo (4 listas, más ocultar cajas y frenar redirecciones).
  */
 public class AdBlocker {
     private static final String TAG = "AdBlocker";
-    private static final String LIST_URL =
-            "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts";
     private static final long REFRESH_MS = 7L * 24 * 60 * 60 * 1000;
+
+    private static final String[] STANDARD_LISTS = {
+            "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
+    };
+    private static final String[] AGGRESSIVE_LISTS = {
+            "https://adaway.org/hosts.txt",
+            "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&showintro=0&mimetype=plaintext",
+            "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/light.txt"
+    };
 
     private static final String[] BASE = {
             "doubleclick.net", "googlesyndication.com", "googleadservices.com",
             "google-analytics.com", "googletagmanager.com", "googletagservices.com",
-            "adservice.google.com", "pagead2.googlesyndication.com", "imasdk.googleapis.com",
+            "adservice.google.com", "imasdk.googleapis.com",
             "adnxs.com", "adsrvr.org", "advertising.com", "amazon-adsystem.com",
             "criteo.com", "criteo.net", "taboola.com", "outbrain.com", "pubmatic.com",
             "rubiconproject.com", "openx.net", "casalemedia.com", "smartadserver.com",
@@ -49,76 +55,125 @@ public class AdBlocker {
             "tsyndicate.com", "magsrv.com", "acint.net", "highperformanceformat.com",
             "profitablecpmrate.com", "profitablegatecpm.com", "effectiveratecpm.com",
             "displayvertising.com", "cpmrevenuegate.com", "adsco.re", "pushnest.com",
-            "notix.io", "pushwhy.com", "fqtag.com", "yandexadexchange.net", "an.yandex.ru",
-            "mc.yandex.ru", "hotjar.com", "facebook.net", "connect.facebook.net",
-            "ads.yahoo.com", "adtech.de", "serving-sys.com", "flashtalking.com",
+            "notix.io", "pushwhy.com", "fqtag.com", "yandexadexchange.net",
+            "hotjar.com", "serving-sys.com", "flashtalking.com",
             "innovid.com", "vidoomy.com", "aniview.com", "primis.tech", "connatix.com",
-            "ex.co", "adition.com", "smaato.net", "inmobi.com", "applovin.com",
-            "unityads.unity3d.com", "chartboost.com", "vungle.com", "ironsrc.com"
+            "adition.com", "smaato.net", "inmobi.com", "applovin.com",
+            "unityads.unity3d.com", "chartboost.com", "vungle.com"
     };
 
-    private static volatile Set<String> hosts = buildBase();
+    /** CSS para ocultar cajas típicas de anuncios (modo agresivo). */
+    public static final String HIDE_CSS =
+            "ins.adsbygoogle,[id^='google_ads'],[id^='div-gpt-ad'],[class*='adsbygoogle'],"
+            + "[id*='taboola'],[class*='taboola'],[id*='outbrain'],[class*='outbrain'],"
+            + ".ad,.ads,.adv,.advert,.advertisement,.ad-banner,.ad-container,.ad-slot,.ad-wrapper,"
+            + ".banner-ad,.sponsored,.sponsor,[aria-label='Advertisement'],[data-ad],[data-ad-slot],"
+            + "iframe[src*='doubleclick'],iframe[src*='ads.'],iframe[id^='aswift']"
+            + "{display:none!important;visibility:hidden!important;height:0!important;min-height:0!important}";
 
-    private static Set<String> buildBase() {
+    private static volatile Set<String> standard = base();
+    private static volatile Set<String> aggressive = Collections.emptySet();
+
+    private static Set<String> base() {
         Set<String> s = new HashSet<>();
         Collections.addAll(s, BASE);
         return s;
     }
 
     public static void init(final Context ctx) {
+        final Context app = ctx.getApplicationContext();
         new Thread(() -> {
-            File f = new File(ctx.getFilesDir(), "hosts.txt");
-            try {
-                if (f.exists()) hosts = merge(load(new FileInputStream(f)));
-                if (!f.exists() || System.currentTimeMillis() - f.lastModified() > REFRESH_MS) {
-                    File tmp = new File(ctx.getFilesDir(), "hosts.tmp");
-                    HttpURLConnection c = (HttpURLConnection) new URL(LIST_URL).openConnection();
-                    c.setConnectTimeout(15000);
-                    c.setReadTimeout(30000);
+            Set<String> s = base();
+            for (int i = 0; i < STANDARD_LISTS.length; i++) loadList(app, STANDARD_LISTS[i], "std" + i, s);
+            standard = s;
+            if (Prefs.adLevel(app) >= 2) loadAggressive(app);
+        }, "adblock-init").start();
+    }
+
+    public static void loadAggressive(final Context ctx) {
+        if (!aggressive.isEmpty()) return;
+        final Context app = ctx.getApplicationContext();
+        new Thread(() -> {
+            Set<String> s = new HashSet<>();
+            for (int i = 0; i < AGGRESSIVE_LISTS.length; i++) loadList(app, AGGRESSIVE_LISTS[i], "agr" + i, s);
+            aggressive = s;
+        }, "adblock-aggr").start();
+    }
+
+    public static int count(int level) {
+        return level <= 0 ? 0 : standard.size() + (level >= 2 ? aggressive.size() : 0);
+    }
+
+    private static void loadList(Context ctx, String url, String name, Set<String> into) {
+        File f = new File(ctx.getFilesDir(), "lista_" + name + ".txt");
+        try {
+            if (!f.exists() || System.currentTimeMillis() - f.lastModified() > REFRESH_MS) {
+                File tmp = new File(ctx.getFilesDir(), "lista_" + name + ".tmp");
+                HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+                c.setConnectTimeout(15000);
+                c.setReadTimeout(30000);
+                c.setInstanceFollowRedirects(true);
+                if (c.getResponseCode() == 200) {
                     try (InputStream in = c.getInputStream(); OutputStream out = new FileOutputStream(tmp)) {
                         byte[] buf = new byte[16384];
                         int n;
                         while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
                     }
-                    if (tmp.renameTo(f)) hosts = merge(load(new FileInputStream(f)));
+                    if (f.exists()) f.delete();
+                    tmp.renameTo(f);
                 }
-            } catch (Exception e) {
-                Log.w(TAG, "No se pudo actualizar la lista", e);
+                c.disconnect();
             }
-        }, "adblock-init").start();
-    }
-
-    private static Set<String> merge(Set<String> loaded) {
-        Collections.addAll(loaded, BASE);
-        return loaded;
-    }
-
-    private static Set<String> load(InputStream in) throws Exception {
-        Set<String> s = new HashSet<>(200000);
-        try (BufferedReader r = new BufferedReader(new InputStreamReader(in))) {
+        } catch (Exception e) {
+            Log.w(TAG, "No se pudo bajar " + url, e);
+        }
+        if (!f.exists()) return;
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(new FileInputStream(f)))) {
             String line;
             while ((line = r.readLine()) != null) {
+                int hash = line.indexOf('#');
+                if (hash >= 0) line = line.substring(0, hash);
                 line = line.trim();
-                if (line.isEmpty() || line.startsWith("#")) continue;
+                if (line.isEmpty()) continue;
                 String[] p = line.split("\\s+");
-                if (p.length < 2) continue;
-                if (!p[0].equals("0.0.0.0") && !p[0].equals("127.0.0.1")) continue;
-                String h = p[1].toLowerCase();
-                if (h.equals("localhost") || h.equals("0.0.0.0") || h.contains("localhost")) continue;
-                s.add(h);
+                String h;
+                if (p.length >= 2 && (p[0].equals("0.0.0.0") || p[0].equals("127.0.0.1"))) h = p[1];
+                else if (p.length == 1) h = p[0];
+                else continue;
+                h = h.toLowerCase();
+                if (h.contains("localhost") || h.equals("0.0.0.0") || !h.contains(".")) continue;
+                into.add(h);
             }
+        } catch (Exception e) {
+            Log.w(TAG, "No se pudo leer " + name, e);
         }
-        return s;
     }
 
-    public static boolean isAd(String url) {
-        if (url == null) return false;
-        String host = Uri.parse(url).getHost();
+    public static String host(String url) {
+        if (url == null) return null;
+        String h = Uri.parse(url).getHost();
+        return h == null ? null : h.toLowerCase();
+    }
+
+    /** Dominio base aproximado (últimas dos partes; tres si es tipo com.mx). */
+    public static String baseDomain(String host) {
+        if (host == null) return "";
+        String[] p = host.split("\\.");
+        if (p.length <= 2) return host;
+        String last2 = p[p.length - 2] + "." + p[p.length - 1];
+        if (p[p.length - 2].length() <= 3 && p[p.length - 1].length() == 2 && p.length >= 3)
+            return p[p.length - 3] + "." + last2;
+        return last2;
+    }
+
+    public static boolean isAd(String url, int level) {
+        if (level <= 0 || url == null) return false;
+        String host = host(url);
         if (host == null) return false;
-        host = host.toLowerCase();
-        Set<String> set = hosts;
+        Set<String> s1 = standard;
+        Set<String> s2 = level >= 2 ? aggressive : null;
         while (true) {
-            if (set.contains(host)) return true;
+            if (s1.contains(host) || (s2 != null && s2.contains(host))) return true;
             int dot = host.indexOf('.');
             if (dot < 0 || host.indexOf('.', dot + 1) < 0) return false;
             host = host.substring(dot + 1);
