@@ -39,6 +39,10 @@ public class PlayerActivity extends Activity {
     private final Button[] speedButtons = new Button[SPEEDS.length];
     private Button repeatBtn;
     private TextView titleView;
+    private View scrollView;
+    private TextView exitFull;
+    private boolean full = false;
+    private int vw = 0, vh = 0;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -52,14 +56,38 @@ public class PlayerActivity extends Activity {
         videoBox = new FrameLayout(this);
         videoBox.setBackgroundColor(Color.BLACK);
         video = new VideoView(this);
-        FrameLayout.LayoutParams vlp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        FrameLayout.LayoutParams vlp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
         vlp.gravity = Gravity.CENTER;
         videoBox.addView(video, vlp);
+        exitFull = new TextView(this);
+        exitFull.setText("✕");
+        exitFull.setTextSize(20);
+        exitFull.setTextColor(Color.WHITE);
+        exitFull.setGravity(Gravity.CENTER);
+        exitFull.setContentDescription("Salir de pantalla completa");
+        exitFull.setBackground(Ui.round(0x66000000, Ui.dp(this, 24)));
+        exitFull.setVisibility(View.GONE);
+        exitFull.setOnClickListener(v -> setFull(false));
+        FrameLayout.LayoutParams xlp = new FrameLayout.LayoutParams(Ui.dp(this, 48), Ui.dp(this, 48));
+        xlp.gravity = Gravity.TOP | Gravity.END;
+        xlp.setMargins(0, Ui.dp(this, 12), Ui.dp(this, 12), 0);
+        videoBox.addView(exitFull, xlp);
+        videoBox.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (r - l != or - ol || b - t != ob - ot) v.post(this::sizeVideo);
+        });
         MediaController mc = new MediaController(this);
         mc.setAnchorView(videoBox);
         video.setMediaController(mc);
         video.setOnPreparedListener(mp -> {
             player = mp;
+            vw = mp.getVideoWidth();
+            vh = mp.getVideoHeight();
+            mp.setOnVideoSizeChangedListener((p2, w, h) -> {
+                vw = w;
+                vh = h;
+                layoutVideo();
+            });
+            layoutVideo();
             mp.setLooping(repeat);
             applySpeed();
             video.start();
@@ -81,6 +109,7 @@ public class PlayerActivity extends Activity {
         below.setPadding(0, 0, 0, Ui.dp(this, 24));
         scroll.addView(below);
         root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        scrollView = scroll;
 
         titleView = ui.label(this, "", 18, ui.text);
         titleView.setTypeface(titleView.getTypeface(), android.graphics.Typeface.BOLD);
@@ -121,11 +150,9 @@ public class PlayerActivity extends Activity {
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             startActivity(Intent.createChooser(s, "Compartir"));
         });
-        Button rotate = tool("Girar");
-        rotate.setOnClickListener(v -> setRequestedOrientation(
-                getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE
-                        ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                        : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE));
+        Button rotate = tool("Pantalla completa");
+        rotate.setTextSize(13);
+        rotate.setOnClickListener(v -> setFull(true));
         tools.addView(pip, toolLp());
         tools.addView(repeatBtn, toolLp());
         tools.addView(rotate, toolLp());
@@ -250,18 +277,76 @@ public class PlayerActivity extends Activity {
     @Override
     public void onPictureInPictureModeChanged(boolean inPip, Configuration newConfig) {
         super.onPictureInPictureModeChanged(inPip, newConfig);
-        Ui.gone((View) below.getParent(), inPip);
-        videoBox.getLayoutParams().height = inPip ? ViewGroup.LayoutParams.MATCH_PARENT : Ui.dp(this, 240);
-        videoBox.requestLayout();
+        layoutVideo();
     }
 
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        if (isInPictureInPictureMode()) return;
-        boolean land = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE;
-        Ui.gone((View) below.getParent(), land);
-        videoBox.getLayoutParams().height = land ? ViewGroup.LayoutParams.MATCH_PARENT : Ui.dp(this, 240);
-        videoBox.requestLayout();
+        layoutVideo();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (full) setFull(false);
+        else super.onBackPressed();
+    }
+
+    private void setFull(boolean on) {
+        full = on;
+        android.view.WindowInsetsController c = getWindow().getInsetsController();
+        if (c != null) {
+            if (on) {
+                c.hide(android.view.WindowInsets.Type.systemBars());
+                c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            } else {
+                c.show(android.view.WindowInsets.Type.systemBars());
+            }
+        }
+        if (on && vw > vh) setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        else if (on && vh > vw) setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT);
+        else setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        layoutVideo();
+    }
+
+    /** Ajusta el cuadro al tamaño del video: en vertical toma la forma del video; en completa o flotante llena la pantalla. */
+    private void layoutVideo() {
+        boolean pip = isInPictureInPictureMode();
+        boolean land = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        boolean fill = full || pip || land;
+        Ui.gone(scrollView, fill);
+        exitFull.setVisibility(full && !pip ? View.VISIBLE : View.GONE);
+        LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) videoBox.getLayoutParams();
+        if (fill) {
+            lp.height = 0;
+            lp.weight = 1f;
+        } else {
+            int w = getResources().getDisplayMetrics().widthPixels;
+            int screenH = getResources().getDisplayMetrics().heightPixels;
+            int h = vw > 0 && vh > 0 ? (int) ((long) w * vh / vw) : w * 9 / 16;
+            h = Math.max(Ui.dp(this, 160), Math.min(h, (int) (screenH * 0.62f)));
+            lp.height = h;
+            lp.weight = 0f;
+        }
+        videoBox.setLayoutParams(lp);
+        videoBox.post(this::sizeVideo);
+    }
+
+    /** Coloca el video dentro del cuadro sin estirarlo. */
+    private void sizeVideo() {
+        int bw = videoBox.getWidth(), bh = videoBox.getHeight();
+        if (bw <= 0 || bh <= 0) return;
+        FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) video.getLayoutParams();
+        int w = bw, h = bh;
+        if (vw > 0 && vh > 0) {
+            if ((long) bw * vh > (long) bh * vw) w = (int) ((long) bh * vw / vh);
+            else h = (int) ((long) bw * vh / vw);
+        }
+        if (p.width != w || p.height != h) {
+            p.width = w;
+            p.height = h;
+            p.gravity = Gravity.CENTER;
+            video.setLayoutParams(p);
+        }
     }
 }
