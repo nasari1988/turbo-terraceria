@@ -1,0 +1,53 @@
+name: Compilar Navegador Videos
+
+on:
+  push:
+    branches: [navegador-videos]
+  workflow_dispatch:
+
+permissions:
+  contents: write # para publicar el APK en Releases
+
+jobs:
+  apk:
+    name: APK Navegador Videos
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar el código
+        uses: actions/checkout@v5
+
+      - name: Instalar Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Instalar Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Compilar APK
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Renombrar APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk NavegadorVideos.apk
+
+      - name: Guardar APK en Actions
+        uses: actions/upload-artifact@v4
+        with:
+          name: NavegadorVideos
+          path: NavegadorVideos.apk
+
+      - name: Publicar en Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: navegador-v${{ github.run_number }}
+          name: Navegador Videos v${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          prerelease: true
+          make_latest: false
+          body: |
+            Navegador con bloqueo de anuncios y descarga de videos.
+            Descarga **NavegadorVideos.apk** desde tu Android e instálalo.
+          files: NavegadorVideos.apk
