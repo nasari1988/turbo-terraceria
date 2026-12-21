@@ -104,7 +104,7 @@ public class MainActivity extends Activity {
 
     private FrameLayout webBox;
     private EditText urlBar;
-    private Button tabsBtn, videosBtn;
+    private Button tabsBtn, videosBtn, starBtn;
     private ProgressBar progress;
     private TextView strip;
     private LinearLayout mainLayout;
@@ -229,6 +229,11 @@ public class MainActivity extends Activity {
             return false;
         });
 
+        starBtn = ui.flatButton(this, "☆", ui.text);
+        starBtn.setTextSize(22);
+        starBtn.setContentDescription("Agregar a favoritos");
+        starBtn.setOnClickListener(v -> toggleFavorite());
+
         tabsBtn = ui.flatButton(this, "1", ui.text);
         tabsBtn.setTypeface(null, android.graphics.Typeface.BOLD);
         tabsBtn.setContentDescription("Pestañas");
@@ -241,7 +246,8 @@ public class MainActivity extends Activity {
 
         bar.addView(back, new LinearLayout.LayoutParams(dp(44), dp(48)));
         bar.addView(urlBar, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        bar.addView(tabsBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        bar.addView(starBtn, new LinearLayout.LayoutParams(dp(42), dp(48)));
+        bar.addView(tabsBtn, new LinearLayout.LayoutParams(dp(44), dp(48)));
         bar.addView(menu, new LinearLayout.LayoutParams(dp(40), dp(48)));
 
         strip = ui.label(this, "", 12, ui.muted);
@@ -262,7 +268,7 @@ public class MainActivity extends Activity {
         videosBtn.setOnClickListener(v -> showVideos());
         Button downloads = ui.flatButton(this, "Descargas", ui.text);
         downloads.setOnClickListener(v -> startActivity(new Intent(this, DownloadsActivity.class)));
-        Button saved = ui.flatButton(this, "Guardados", ui.text);
+        Button saved = ui.flatButton(this, "Favoritos", ui.text);
         saved.setOnClickListener(v -> startActivity(new Intent(this, SavedActivity.class)));
         Button settings = ui.flatButton(this, "Ajustes", ui.text);
         settings.setOnClickListener(v -> startActivity(new Intent(this, SettingsActivity.class)));
@@ -308,7 +314,9 @@ public class MainActivity extends Activity {
         return "<html><head><meta name='viewport' content='width=device-width,initial-scale=1'></head>"
                 + "<body style='font-family:sans-serif;background:" + bg + ";color:" + tx + ";padding:20px;margin:0'>"
                 + "<h2 style='color:" + ac + "'>NavNas</h2>"
-                + (favs.length() > 0 ? "<div style='display:flex;flex-wrap:wrap;gap:12px;margin:8px 0 20px'>" + favs + "</div>" : "")
+                + "<h3 style='margin:12px 0 8px'>Favoritos</h3>"
+                + (favs.length() > 0 ? "<div style='display:flex;flex-wrap:wrap;gap:12px;margin:8px 0 20px'>" + favs + "</div>"
+                : "<p style='color:" + mu + ";margin:0 0 20px'>Toca la estrella ☆ junto a la dirección para guardar aquí tus páginas.</p>")
                 + "<div style='background:" + cd + ";border-radius:14px;padding:4px 16px'>"
                 + "<p>1. Escribe arriba la dirección de la página o compártele el enlace a esta app.</p>"
                 + "<p>2. Reproduce el video unos segundos.</p>"
@@ -321,8 +329,23 @@ public class MainActivity extends Activity {
         return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
     }
 
+    private void toggleFavorite() {
+        if (current == null || !current.pageUrl.startsWith("http")) {
+            toast("Abre una página para guardarla en favoritos");
+            return;
+        }
+        boolean fav = Db.get(this).isFavorite(current.pageUrl);
+        Db.get(this).setFavorite(current.pageUrl, current.title, !fav);
+        toast(fav ? "Quitado de favoritos" : "Guardado en favoritos");
+        updateChrome();
+    }
+
     private void updateChrome() {
         if (current == null) return;
+        boolean fav = current.pageUrl.startsWith("http") && Db.get(this).isFavorite(current.pageUrl);
+        starBtn.setText(fav ? "★" : "☆");
+        starBtn.setTextColor(fav ? ui.accentText : ui.text);
+        starBtn.setContentDescription(fav ? "Quitar de favoritos" : "Agregar a favoritos");
         tabsBtn.setText(String.valueOf(tabs.size()));
         videosBtn.setText("Medios (" + current.videos.size() + ")");
         if (!urlBar.hasFocus()) urlBar.setText(current.pageUrl.startsWith("http") ? current.pageUrl : "");
