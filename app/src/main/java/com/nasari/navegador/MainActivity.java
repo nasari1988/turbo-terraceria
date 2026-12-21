@@ -67,6 +67,9 @@ public class MainActivity extends Activity {
     private static final String DESKTOP_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
+    private static final Pattern IMAGE = Pattern.compile(
+            "\\.(jpg|jpeg|png|webp|gif|avif)(\\?|#|$)", Pattern.CASE_INSENSITIVE);
+
     private static final Pattern MEDIA = Pattern.compile(
             "\\.(mp4|m4v|webm|mkv|mov|flv|3gp|avi|m3u8|mpd)(\\?|#|$)", Pattern.CASE_INSENSITIVE);
 
@@ -92,6 +95,7 @@ public class MainActivity extends Activity {
         boolean desktop;
         final Map<String, String> videos = Collections.synchronizedMap(new LinkedHashMap<>());
         final Map<String, Preview.Info> infos = Collections.synchronizedMap(new LinkedHashMap<>());
+        final Map<String, Preview.ImageInfo> images = Collections.synchronizedMap(new LinkedHashMap<>());
     }
 
     private Ui ui;
@@ -254,7 +258,7 @@ public class MainActivity extends Activity {
         LinearLayout nav = new LinearLayout(this);
         nav.setBackgroundColor(ui.bar);
         nav.setPadding(dp(6), dp(4), dp(6), dp(4));
-        videosBtn = ui.accentButton(this, "Videos (0)");
+        videosBtn = ui.accentButton(this, "Medios (0)");
         videosBtn.setOnClickListener(v -> showVideos());
         Button downloads = ui.flatButton(this, "Descargas", ui.text);
         downloads.setOnClickListener(v -> startActivity(new Intent(this, DownloadsActivity.class)));
@@ -303,7 +307,7 @@ public class MainActivity extends Activity {
         }
         return "<html><head><meta name='viewport' content='width=device-width,initial-scale=1'></head>"
                 + "<body style='font-family:sans-serif;background:" + bg + ";color:" + tx + ";padding:20px;margin:0'>"
-                + "<h2 style='color:" + ac + "'>Navegador Videos</h2>"
+                + "<h2 style='color:" + ac + "'>NavNas</h2>"
                 + (favs.length() > 0 ? "<div style='display:flex;flex-wrap:wrap;gap:12px;margin:8px 0 20px'>" + favs + "</div>" : "")
                 + "<div style='background:" + cd + ";border-radius:14px;padding:4px 16px'>"
                 + "<p>1. Escribe arriba la dirección de la página o compártele el enlace a esta app.</p>"
@@ -320,7 +324,7 @@ public class MainActivity extends Activity {
     private void updateChrome() {
         if (current == null) return;
         tabsBtn.setText(String.valueOf(tabs.size()));
-        videosBtn.setText("Videos (" + current.videos.size() + ")");
+        videosBtn.setText("Medios (" + current.videos.size() + ")");
         if (!urlBar.hasFocus()) urlBar.setText(current.pageUrl.startsWith("http") ? current.pageUrl : "");
         String host = AdBlocker.host(current.pageUrl);
         if (adLevel == 0) strip.setText("Bloqueo de anuncios apagado");
@@ -517,6 +521,7 @@ public class MainActivity extends Activity {
                 }
                 String path = request.getUrl().getPath();
                 if (MEDIA.matcher(path == null ? "" : path).find() || MEDIA.matcher(u).find()) addVideo(t, u, false);
+                else if (IMAGE.matcher(path == null ? "" : path).find()) addImage(t, u, 0, 0);
                 return null;
             }
 
@@ -526,6 +531,7 @@ public class MainActivity extends Activity {
                     t.pageUrl = url;
                     t.videos.clear();
                     t.infos.clear();
+                    t.images.clear();
                     t.sawBlob = false;
                     t.blocked = 0;
                 }
@@ -610,24 +616,81 @@ public class MainActivity extends Activity {
         web.setOnLongClickListener(v -> {
             WebView.HitTestResult r = web.getHitTestResult();
             int type = r.getType();
-            if (type != WebView.HitTestResult.SRC_ANCHOR_TYPE && type != WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) return false;
-            final String link = r.getExtra();
-            if (link == null || !link.startsWith("http")) return false;
-            List<String> opts = new ArrayList<>();
-            opts.add("Abrir en pestaña nueva");
-            opts.add("Abrir en segundo plano");
-            opts.add("Copiar enlace");
-            if (MEDIA.matcher(link).find()) opts.add("Descargar este video");
-            ui.dialog(this).setTitle(link).setItems(opts.toArray(new String[0]), (d, w) -> {
-                if (w == 0) newTab(link, true);
-                else if (w == 1) {
-                    newTab(link, false);
-                    toast("Abierta en segundo plano");
-                } else if (w == 2) copy(link);
-                else downloadSheet(t, link, null);
-            }).show();
+            final String extra = r.getExtra();
+            if (type == WebView.HitTestResult.IMAGE_TYPE) {
+                if (extra == null || !extra.startsWith("http")) return false;
+                linkMenu(t, null, extra);
+                return true;
+            }
+            if (type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) {
+                android.os.Message msg = new android.os.Handler(android.os.Looper.getMainLooper(), m -> {
+                    String img = m.getData().getString("url");
+                    linkMenu(t, extra, img != null && img.startsWith("http") ? img : null);
+                    return true;
+                }).obtainMessage();
+                web.requestImageRef(msg);
+                return true;
+            }
+            if (type != WebView.HitTestResult.SRC_ANCHOR_TYPE) return false;
+            if (extra == null || !extra.startsWith("http")) return false;
+            linkMenu(t, extra, null);
             return true;
         });
+    }
+
+    /** Menú al mantener presionado un enlace y/o una imagen. */
+    private void linkMenu(final Tab t, final String link, final String img) {
+        List<String> opts = new ArrayList<>();
+        List<Runnable> acts = new ArrayList<>();
+        if (img != null) {
+            opts.add("Descargar imagen");
+            acts.add(() -> {
+                enqueueImage(t, img, suggestedName(t) + " imagen");
+                toast("Descargando imagen. Mírala en Descargas.");
+            });
+            opts.add("Abrir imagen en pestaña nueva");
+            acts.add(() -> newTab(img, true));
+        }
+        if (link != null) {
+            opts.add("Abrir enlace en pestaña nueva");
+            acts.add(() -> newTab(link, true));
+            opts.add("Abrir enlace en segundo plano");
+            acts.add(() -> {
+                newTab(link, false);
+                toast("Abierta en segundo plano");
+            });
+            opts.add("Copiar enlace");
+            acts.add(() -> copy(link));
+            if (MEDIA.matcher(link).find()) {
+                opts.add("Descargar este video");
+                acts.add(() -> downloadSheet(t, link, null));
+            }
+        }
+        if (img != null && link == null) {
+            opts.add("Copiar enlace de la imagen");
+            acts.add(() -> copy(img));
+        }
+        ui.dialog(this).setTitle(link != null ? link : img)
+                .setItems(opts.toArray(new String[0]), (d, w) -> acts.get(w).run()).show();
+    }
+
+    private void addImage(Tab t, String url, int w, int h) {
+        if (url == null || !url.startsWith("http")) return;
+        Preview.ImageInfo i = t.images.get(url);
+        if (i == null) {
+            if (t.images.size() >= 400) return;
+            i = new Preview.ImageInfo(url, t.pageUrl);
+            t.images.put(url, i);
+        }
+        if (w > 0 && h > 0 && i.width <= 0) {
+            i.width = w;
+            i.height = h;
+        }
+    }
+
+    private void enqueueImage(Tab t, String url, String name) {
+        Db.get(this).add(url, t.pageUrl, t.web.getSettings().getUserAgentString(), name, Db.KIND_FILE, false, false);
+        DownloadService.kick(this);
     }
 
     private void updateIfCurrent(Tab t) {
@@ -801,7 +864,8 @@ public class MainActivity extends Activity {
         if (t.infos.isEmpty()) {
             String msg = "Todavía no encontré videos en esta página.\n\nDale play al video unos segundos y vuelve a tocar este botón.";
             if (t.sawBlob) msg += "\n\nEsta página reproduce el video por partes. Si no aparece nada, prueba \"Modo escritorio\" en el menú ⋮.";
-            ui.dialog(this).setTitle("Videos").setMessage(msg).setPositiveButton("OK", null).show();
+            ui.dialog(this).setTitle("Videos").setMessage(msg).setPositiveButton("OK", null)
+                    .setNeutralButton("Ver imágenes", (d, w) -> showImages(t)).show();
             return;
         }
         final Context dc = ui.dialogContext(this);
@@ -812,6 +876,11 @@ public class MainActivity extends Activity {
 
         LinearLayout outer = new LinearLayout(dc);
         outer.setOrientation(LinearLayout.VERTICAL);
+        final AlertDialog[] holder = new AlertDialog[1];
+        outer.addView(mediaTabs(dc, true, () -> {
+            holder[0].dismiss();
+            showImages(t);
+        }));
         ScrollView scroll = new ScrollView(dc);
         final LinearLayout list = new LinearLayout(dc);
         list.setOrientation(LinearLayout.VERTICAL);
@@ -826,7 +895,6 @@ public class MainActivity extends Activity {
         shortToggle.setMinHeight(dp(44));
         outer.addView(shortToggle);
 
-        final AlertDialog[] holder = new AlertDialog[1];
         final Runnable refresh = new Runnable() {
             @Override
             public void run() {
@@ -919,6 +987,213 @@ public class MainActivity extends Activity {
         refresh.run();
     }
 
+    /** Pestañas Videos | Imágenes arriba del panel de medios. */
+    private LinearLayout mediaTabs(Context dc, boolean videosActive, Runnable switchOther) {
+        LinearLayout bar = new LinearLayout(dc);
+        bar.setPadding(dp(16), dp(4), dp(16), dp(4));
+        String[] names = {"Videos", "Imágenes"};
+        for (int i = 0; i < 2; i++) {
+            boolean active = (i == 0) == videosActive;
+            Button b = ui.flatButton(dc, names[i], active ? ui.onAccent : ui.text);
+            b.setBackground(Ui.round(active ? ui.accent : ui.field, dp(10)));
+            if (!active) b.setOnClickListener(v -> switchOther.run());
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+            lp.setMargins(dp(3), 0, dp(3), 0);
+            bar.addView(b, lp);
+        }
+        return bar;
+    }
+
+    private static final String IMAGES_JS =
+            "(function(){var a=[];try{document.querySelectorAll('img').forEach(function(i){var u=i.currentSrc||i.src;"
+            + "if(u&&u.indexOf('http')===0)a.push([u,i.naturalWidth||0,i.naturalHeight||0]);});}catch(e){}"
+            + "return JSON.stringify(a.slice(0,400));})()";
+
+    /** Cuadrícula con las imágenes de la página para elegir cuáles bajar. */
+    private void showImages(final Tab t) {
+        final Context dc = ui.dialogContext(this);
+        final String ua = t.web.getSettings().getUserAgentString();
+        final boolean[] showHidden = {false};
+        final List<Preview.ImageInfo> visible = new ArrayList<>();
+
+        LinearLayout outer = new LinearLayout(dc);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        final AlertDialog[] holder = new AlertDialog[1];
+        outer.addView(mediaTabs(dc, false, () -> {
+            holder[0].dismiss();
+            showVideos();
+        }));
+        ScrollView scroll = new ScrollView(dc);
+        final LinearLayout grid = new LinearLayout(dc);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        grid.setPadding(dp(12), dp(4), dp(12), dp(4));
+        scroll.addView(grid);
+        outer.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final TextView toggle = new TextView(dc);
+        toggle.setTextColor(ui.accentText);
+        toggle.setMinHeight(dp(44));
+        toggle.setGravity(Gravity.CENTER_VERTICAL);
+        toggle.setPadding(dp(24), 0, dp(24), 0);
+        outer.addView(toggle);
+
+        final int cell = dp(92);
+        final Runnable refresh = new Runnable() {
+            @Override
+            public void run() {
+                if (holder[0] == null || !holder[0].isShowing()) return;
+                List<Preview.ImageInfo> all;
+                synchronized (t.images) {
+                    all = new ArrayList<>(t.images.values());
+                }
+                visible.clear();
+                int hidden = 0, selected = 0, loading = 0;
+                for (Preview.ImageInfo i : all) {
+                    Preview.probeImage(i, ua, this);
+                    if (!i.done) loading++;
+                    if (i.hidden()) {
+                        hidden++;
+                        i.selected = false;
+                        if (!showHidden[0]) continue;
+                    }
+                    if (!i.done) continue;
+                    visible.add(i);
+                    if (i.selected) selected++;
+                }
+                grid.removeAllViews();
+                LinearLayout row = null;
+                for (int k = 0; k < visible.size(); k++) {
+                    if (k % 3 == 0) {
+                        row = new LinearLayout(dc);
+                        grid.addView(row);
+                    }
+                    final Preview.ImageInfo info = visible.get(k);
+                    FrameLayout f = new FrameLayout(dc);
+                    f.setBackground(Ui.round(0xFF111418, dp(8)));
+                    f.setClipToOutline(true);
+                    android.widget.ImageView img = new android.widget.ImageView(dc);
+                    img.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+                    if (info.thumb != null) img.setImageBitmap(info.thumb);
+                    f.addView(img, new FrameLayout.LayoutParams(cell, cell));
+                    TextView size = new TextView(dc);
+                    size.setText(info.bytes > 0 ? Ui.size(info.bytes) : (info.width > 0 ? info.width + "×" + info.height : ""));
+                    size.setTextColor(Color.WHITE);
+                    size.setTextSize(10);
+                    size.setPadding(dp(4), dp(1), dp(4), dp(1));
+                    size.setBackground(Ui.round(0xB3000000, dp(4)));
+                    FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    slp.gravity = Gravity.BOTTOM | Gravity.START;
+                    slp.setMargins(dp(4), 0, 0, dp(4));
+                    f.addView(size, slp);
+                    TextView check = new TextView(dc);
+                    check.setText(info.selected ? "✓" : "");
+                    check.setGravity(Gravity.CENTER);
+                    check.setTextColor(ui.onAccent);
+                    check.setTextSize(14);
+                    android.graphics.drawable.GradientDrawable ring = Ui.round(info.selected ? ui.accent : 0x55000000, dp(12));
+                    ring.setStroke(dp(2), Color.WHITE);
+                    check.setBackground(ring);
+                    FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(dp(24), dp(24));
+                    clp.gravity = Gravity.TOP | Gravity.END;
+                    clp.setMargins(0, dp(4), dp(4), 0);
+                    f.addView(check, clp);
+                    f.setContentDescription(info.selected ? "Imagen seleccionada" : "Imagen");
+                    final Runnable self = this;
+                    f.setOnClickListener(v -> {
+                        info.selected = !info.selected;
+                        self.run();
+                    });
+                    f.setOnLongClickListener(v -> {
+                        imagePreview(t, info);
+                        return true;
+                    });
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(cell, cell);
+                    lp.setMargins(dp(3), dp(3), dp(3), dp(3));
+                    row.addView(f, lp);
+                }
+                if (visible.isEmpty()) {
+                    TextView msg = new TextView(dc);
+                    msg.setText(loading > 0 ? "Buscando imágenes…" : "No encontré imágenes grandes en esta página.");
+                    msg.setPadding(dp(8), dp(16), dp(8), dp(16));
+                    grid.addView(msg);
+                }
+                holder[0].setTitle(visible.size() + " imagen(es)" + (loading > 0 ? " · analizando " + loading : ""));
+                toggle.setVisibility(hidden > 0 || showHidden[0] ? View.VISIBLE : View.GONE);
+                toggle.setText(showHidden[0] ? "Volver a ocultar" : "Mostrar " + hidden + " oculta(s): íconos o de menos de 50 KB");
+                Button dl = holder[0].getButton(AlertDialog.BUTTON_POSITIVE);
+                if (dl != null) {
+                    dl.setText(selected > 0 ? "Descargar (" + selected + ")" : "Descargar");
+                    dl.setEnabled(selected > 0);
+                }
+                Button all2 = holder[0].getButton(AlertDialog.BUTTON_NEUTRAL);
+                if (all2 != null) all2.setText(selected == visible.size() && selected > 0 ? "Ninguna" : "Todas");
+            }
+        };
+        toggle.setOnClickListener(v -> {
+            showHidden[0] = !showHidden[0];
+            refresh.run();
+        });
+        holder[0] = ui.dialog(this).setTitle("Imágenes").setView(outer)
+                .setPositiveButton("Descargar", null)
+                .setNeutralButton("Todas", null)
+                .setNegativeButton("Cerrar", null)
+                .create();
+        holder[0].setOnDismissListener(d -> imagesRefresh = null);
+        holder[0].show();
+        holder[0].getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+            boolean allSel = true;
+            for (Preview.ImageInfo i : visible) if (!i.selected) allSel = false;
+            for (Preview.ImageInfo i : visible) i.selected = !allSel;
+            refresh.run();
+        });
+        holder[0].getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String base = suggestedName(t);
+            int n = 0;
+            for (Preview.ImageInfo i : visible) {
+                if (!i.selected) continue;
+                n++;
+                enqueueImage(t, i.url, base + " imagen " + n);
+                i.selected = false;
+            }
+            toast(n + " imagen(es) en camino. Míralas en Descargas.");
+            holder[0].dismiss();
+        });
+        imagesRefresh = refresh;
+        refresh.run();
+        t.web.evaluateJavascript(IMAGES_JS, value -> {
+            try {
+                Object o = new org.json.JSONTokener(value).nextValue();
+                JSONArray a = new JSONArray(o instanceof String ? (String) o : "[]");
+                for (int i = 0; i < a.length(); i++) {
+                    JSONArray e = a.getJSONArray(i);
+                    addImage(t, e.getString(0), e.optInt(1), e.optInt(2));
+                }
+            } catch (Exception ignored) {
+            }
+            refresh.run();
+        });
+    }
+
+    private Runnable imagesRefresh;
+
+    /** Ver una imagen en grande antes de bajarla. */
+    private void imagePreview(final Tab t, final Preview.ImageInfo info) {
+        Context dc = ui.dialogContext(this);
+        android.widget.ImageView img = new android.widget.ImageView(dc);
+        img.setAdjustViewBounds(true);
+        img.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        img.setBackgroundColor(Color.BLACK);
+        img.setMaxHeight((int) (getResources().getDisplayMetrics().heightPixels * 0.6f));
+        if (info.thumb != null) img.setImageBitmap(info.thumb);
+        Preview.loadFull(info, t.web.getSettings().getUserAgentString(), img);
+        String meta = (info.width > 0 ? info.width + " × " + info.height : "") + (info.bytes > 0 ? " · " + Ui.size(info.bytes) : "");
+        ui.dialog(this).setTitle(meta.isEmpty() ? "Imagen" : meta).setView(img)
+                .setPositiveButton("Descargar", (d, w) -> {
+                    enqueueImage(t, info.url, suggestedName(t) + " imagen");
+                    toast("Descargando imagen. Mírala en Descargas.");
+                })
+                .setNegativeButton("Cerrar", null).show();
+    }
+
     /** Borra lo acumulado (menos lo que se está reproduciendo) y vuelve a buscar en la página actual. */
     private void resetVideos(Tab t) {
         synchronized (t.infos) {
@@ -931,6 +1206,7 @@ public class MainActivity extends Activity {
                 }
             }
         }
+        t.images.clear();
         t.web.evaluateJavascript("window.__vbScan&&window.__vbScan()", null);
         updateChrome();
     }
@@ -1238,6 +1514,7 @@ public class MainActivity extends Activity {
                     t.title = "";
                     t.videos.clear();
                     t.infos.clear();
+                    t.images.clear();
                     t.web.loadDataWithBaseURL(null, homeHtml(), "text/html", "utf-8", null);
                     updateChrome();
                     break;

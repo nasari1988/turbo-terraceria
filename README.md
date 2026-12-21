@@ -1,4 +1,4 @@
-# Navegador Videos
+# NavNas
 
 Navegador para Android con bloqueo de anuncios que detecta los videos de cualquier página y permite descargarlos.
 
@@ -19,4 +19,4 @@ No puede bajar videos con DRM ni el formato DASH (.mpd). En esos casos, usa la g
 
 ## Compilación
 
-GitHub Actions compila la app con cada push a esta rama y publica `NavegadorVideos.apk` en Releases.
+GitHub Actions compila la app con cada push a esta rama y publica `NavNas.apk` en Releases.

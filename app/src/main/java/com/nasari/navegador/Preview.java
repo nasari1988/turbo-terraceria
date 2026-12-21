@@ -274,4 +274,118 @@ public final class Preview {
             });
         });
     }
+
+    // ---------- Imágenes de la página ----------
+
+    public static class ImageInfo {
+        public final String url;
+        public volatile String referer;
+        public volatile int width, height;
+        public volatile long bytes;
+        public volatile Bitmap thumb;
+        public volatile boolean started, done, failed, selected;
+
+        public ImageInfo(String url, String referer) {
+            this.url = url;
+            this.referer = referer;
+        }
+
+        /** Íconos, imágenes diminutas o que no cargaron. */
+        public boolean hidden() {
+            if (!done) return false;
+            if (failed || thumb == null) return true;
+            if (bytes > 0 && bytes < 50 * 1024) return true;
+            return width > 0 && height > 0 && (width < 150 || height < 150);
+        }
+    }
+
+    private static byte[] readAll(String url, String referer, String ua, long max, long[] lengthOut) throws Exception {
+        HttpURLConnection c = Hls.open(url, referer, ua);
+        c.setConnectTimeout(10000);
+        c.setReadTimeout(12000);
+        try {
+            int code = c.getResponseCode();
+            if (code >= 400) throw new Hls.HttpError(code);
+            long len = c.getContentLengthLong();
+            if (lengthOut != null) lengthOut[0] = len;
+            if (len > 0 && len < 50 * 1024 && max < 0) return null; // pequeña: no hace falta bajarla
+            try (java.io.InputStream in = c.getInputStream()) {
+                java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[32768];
+                int n;
+                long limit = max > 0 ? max : 25L * 1024 * 1024;
+                while ((n = in.read(buf)) > 0) {
+                    bos.write(buf, 0, n);
+                    if (bos.size() > limit) break;
+                }
+                return bos.toByteArray();
+            }
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    private static Bitmap decode(byte[] data, int target) {
+        android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+        o.inJustDecodeBounds = true;
+        android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length, o);
+        int sample = 1;
+        while (o.outWidth / (sample * 2) >= target && o.outHeight / (sample * 2) >= target) sample *= 2;
+        android.graphics.BitmapFactory.Options d = new android.graphics.BitmapFactory.Options();
+        d.inSampleSize = sample;
+        return android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length, d);
+    }
+
+    public static void probeImage(final ImageInfo info, final String ua, final Runnable onUpdate) {
+        if (info.started) return;
+        info.started = true;
+        if (info.width > 0 && info.height > 0 && (info.width < 150 || info.height < 150)) {
+            info.done = true; // ícono: no vale la pena bajarlo
+            return;
+        }
+        main.postDelayed(() -> {
+            if (!info.done) {
+                info.failed = true;
+                info.done = true;
+                onUpdate.run();
+            }
+        }, PROBE_TIMEOUT_MS);
+        pool.execute(() -> {
+            try {
+                long[] len = {0};
+                byte[] data = readAll(info.url, info.referer, ua, -1, len);
+                if (data == null) {
+                    info.bytes = len[0];
+                } else {
+                    info.bytes = len[0] > 0 ? len[0] : data.length;
+                    android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+                    o.inJustDecodeBounds = true;
+                    android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length, o);
+                    if (o.outWidth > 0) {
+                        info.width = o.outWidth;
+                        info.height = o.outHeight;
+                    }
+                    info.thumb = decode(data, 240);
+                }
+            } catch (Throwable e) {
+                info.failed = true;
+            }
+            info.done = true;
+            main.post(onUpdate);
+        });
+    }
+
+    /** Carga la imagen más grande para verla completa. */
+    public static void loadFull(final ImageInfo info, final String ua, final ImageView view) {
+        pool.execute(() -> {
+            try {
+                byte[] data = readAll(info.url, info.referer, ua, 0, null);
+                final Bitmap b = decode(data, 1280);
+                main.post(() -> {
+                    if (b != null) view.setImageBitmap(b);
+                });
+            } catch (Throwable ignored) {
+            }
+        });
+    }
 }

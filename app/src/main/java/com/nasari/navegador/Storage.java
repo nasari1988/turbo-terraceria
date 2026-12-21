@@ -13,10 +13,10 @@ import java.io.FileInputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 
-/** Dónde se guardan los videos: carpeta elegida por el usuario o Descargas/NavegadorVideos. */
+/** Dónde se guardan los videos: carpeta elegida por el usuario o Descargas/NavNas. */
 public final class Storage {
 
-    public static final String DEFAULT_SUBFOLDER = "NavegadorVideos";
+    public static final String DEFAULT_SUBFOLDER = "NavNas";
 
     public static String folderLabel(Context ctx) {
         String name = Prefs.get(ctx).getString(Prefs.FOLDER_NAME, null);

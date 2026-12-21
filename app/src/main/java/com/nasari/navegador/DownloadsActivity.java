@@ -162,6 +162,15 @@ public class DownloadsActivity extends Activity {
     }
 
     private void open(Db.Item it) {
+        if (it.mime != null && it.mime.startsWith("image/")) {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(it.outUri), it.mime)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+            } catch (Exception e) {
+                Toast.makeText(this, "No hay app para ver imágenes", Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
         startActivity(new Intent(this, PlayerActivity.class).setData(Uri.parse(it.outUri))
                 .putExtra(PlayerActivity.EXTRA_TITLE, it.name)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
@@ -364,7 +373,8 @@ public class DownloadsActivity extends Activity {
                 else bar.setProgress(0);
             }
             boolean audio = it.mime != null && it.mime.startsWith("audio/");
-            icon.setText(it.status == Db.FAILED ? "!" : it.status == Db.PAUSED ? "Ⅱ" : audio ? "♪" : "▶");
+            boolean image = it.mime != null && it.mime.startsWith("image/");
+            icon.setText(it.status == Db.FAILED ? "!" : it.status == Db.PAUSED ? "Ⅱ" : audio ? "♪" : image ? "▣" : "▶");
             if (it.status == Db.DONE && it.outUri != null && !audio) Preview.thumbOf(DownloadsActivity.this, it.outUri, thumb);
             else {
                 thumb.setTag(null);

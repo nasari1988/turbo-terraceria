@@ -290,7 +290,8 @@ public class DownloadService extends Service {
         String type = c.getContentType();
         if (code == 416 && have > 0) {
             c.disconnect();
-            return new String[]{part.getAbsolutePath(), extFor(it, type), mimeFor(type)};
+            String e416 = extFor(it, type);
+            return new String[]{part.getAbsolutePath(), e416, mimeForExt(e416, mimeFor(type))};
         }
         if (code >= 400) {
             c.disconnect();
@@ -322,23 +323,47 @@ public class DownloadService extends Service {
         } finally {
             c.disconnect();
         }
-        return new String[]{part.getAbsolutePath(), extFor(it, type), mimeFor(type)};
+        String ext = extFor(it, type);
+        return new String[]{part.getAbsolutePath(), ext, mimeForExt(ext, mimeFor(type))};
     }
 
     private static String mimeFor(String type) {
         if (type == null) return "video/mp4";
         String t = type.split(";")[0].trim().toLowerCase(Locale.ROOT);
-        return t.startsWith("video/") || t.startsWith("audio/") ? t : "video/mp4";
+        return t.startsWith("video/") || t.startsWith("audio/") || t.startsWith("image/") ? t : "video/mp4";
+    }
+
+    /** El tipo según la extensión, para que la carpeta no le cambie el nombre al archivo. */
+    private static String mimeForExt(String ext, String fallback) {
+        switch (ext) {
+            case ".jpg": case ".jpeg": return "image/jpeg";
+            case ".png": return "image/png";
+            case ".webp": return "image/webp";
+            case ".gif": return "image/gif";
+            case ".avif": return "image/avif";
+            case ".webm": return "video/webm";
+            case ".mkv": return "video/x-matroska";
+            case ".mov": return "video/quicktime";
+            case ".3gp": return "video/3gpp";
+            case ".ts": return "video/mp2t";
+            case ".mp4": case ".m4v": return "video/mp4";
+            default: return fallback;
+        }
     }
 
     private static String extFor(Db.Item it, String type) {
         String path = Uri.parse(it.url).getLastPathSegment();
         if (path != null) {
             String p = path.toLowerCase(Locale.ROOT);
-            for (String e : new String[]{".mp4", ".m4v", ".webm", ".mkv", ".mov", ".3gp", ".flv", ".avi", ".ts"})
+            for (String e : new String[]{".mp4", ".m4v", ".webm", ".mkv", ".mov", ".3gp", ".flv", ".avi", ".ts",
+                    ".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif"})
                 if (p.endsWith(e)) return e;
         }
         String m = mimeFor(type);
+        if (m.equals("image/jpeg")) return ".jpg";
+        if (m.equals("image/png")) return ".png";
+        if (m.equals("image/webp")) return ".webp";
+        if (m.equals("image/gif")) return ".gif";
         if (m.contains("webm")) return ".webm";
         if (m.contains("matroska")) return ".mkv";
         if (m.contains("quicktime")) return ".mov";
@@ -427,7 +452,7 @@ public class DownloadService extends Service {
     // ---------- Final: convertir y guardar en la carpeta ----------
 
     private void finish(Db.Item it, File part, String ext, String mime, boolean ts) throws Exception {
-        String base = Storage.safeName(it.name).replaceAll("(?i)\\.(mp4|m4v|webm|mkv|mov|3gp|flv|avi|ts|m4a|mp3)$", "");
+        String base = Storage.safeName(it.name).replaceAll("(?i)\\.(mp4|m4v|webm|mkv|mov|3gp|flv|avi|ts|m4a|mp3|jpg|jpeg|png|webp|gif|avif)$", "");
         File toPublish = part;
         String name = base + ext;
         String outMime = mime;

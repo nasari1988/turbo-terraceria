@@ -184,7 +184,8 @@ public class PlayerActivity extends Activity {
     }
 
     private void fillLibrary() {
-        List<Db.Item> done = Db.get(this).completed();
+        List<Db.Item> done = new java.util.ArrayList<>();
+        for (Db.Item it : Db.get(this).completed()) if (it.mime == null || !it.mime.startsWith("image/")) done.add(it);
         if (done.isEmpty()) {
             TextView t = ui.label(this, "Aquí aparecen los videos que descargues.", 14, ui.muted);
             t.setPadding(Ui.dp(this, 18), 0, Ui.dp(this, 18), 0);
