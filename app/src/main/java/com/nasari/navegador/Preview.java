@@ -290,12 +290,12 @@ public final class Preview {
             this.referer = referer;
         }
 
-        /** Íconos, imágenes diminutas o que no cargaron. */
-        public boolean hidden() {
+        /** Las que no cargaron o quedan bajo los mínimos elegidos (0 = sin límite). */
+        public boolean hidden(int minKb, int minPx) {
             if (!done) return false;
             if (failed || thumb == null) return true;
-            if (bytes > 0 && bytes < 50 * 1024) return true;
-            return width > 0 && height > 0 && (width < 150 || height < 150);
+            if (minKb > 0 && bytes > 0 && bytes < minKb * 1024L) return true;
+            return minPx > 0 && width > 0 && height > 0 && (width < minPx || height < minPx);
         }
     }
 
@@ -308,7 +308,7 @@ public final class Preview {
             if (code >= 400) throw new Hls.HttpError(code);
             long len = c.getContentLengthLong();
             if (lengthOut != null) lengthOut[0] = len;
-            if (len > 0 && len < 50 * 1024 && max < 0) return null; // pequeña: no hace falta bajarla
+            if (len > 0 && len < 2 * 1024 && max < 0) return null; // diminuta: no hace falta bajarla
             try (java.io.InputStream in = c.getInputStream()) {
                 java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
                 byte[] buf = new byte[32768];
@@ -339,7 +339,7 @@ public final class Preview {
     public static void probeImage(final ImageInfo info, final String ua, final Runnable onUpdate) {
         if (info.started) return;
         info.started = true;
-        if (info.width > 0 && info.height > 0 && (info.width < 150 || info.height < 150)) {
+        if (info.width > 0 && info.height > 0 && (info.width < 24 || info.height < 24)) {
             info.done = true; // ícono: no vale la pena bajarlo
             return;
         }

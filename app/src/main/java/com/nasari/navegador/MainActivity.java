@@ -892,7 +892,8 @@ public class MainActivity extends Activity {
         int shorts = 0;
         for (Preview.Info i : all) {
             if (variants.contains(i.url)) continue;
-            boolean tiny = i.done && i.sizeBytes > 0 && i.sizeBytes < 50 * 1024;
+            int minKb = Prefs.get(this).getInt("min_kb_video", 50);
+            boolean tiny = minKb > 0 && i.done && i.sizeBytes > 0 && i.sizeBytes < minKb * 1024L;
             boolean noImage = i.done && i.thumb == null;
             if (tiny || noImage) {
                 shorts++;
@@ -969,6 +970,9 @@ public class MainActivity extends Activity {
             holder[0].dismiss();
             showImages(t);
         }));
+        final Runnable[] refreshRef = new Runnable[1];
+        outer.addView(filterRow(dc, new String[]{"min_kb_video"}, new int[]{50}, new String[]{"KB"},
+                () -> { if (refreshRef[0] != null) refreshRef[0].run(); }));
         ScrollView scroll = new ScrollView(dc);
         final LinearLayout list = new LinearLayout(dc);
         list.setOrientation(LinearLayout.VERTICAL);
@@ -1042,7 +1046,7 @@ public class MainActivity extends Activity {
                 if (hidden[0] > 0 || showShort[0]) {
                     shortToggle.setVisibility(View.VISIBLE);
                     shortToggle.setText(showShort[0] ? "Volver a ocultar"
-                            : "Mostrar " + hidden[0] + " oculto(s): sin imagen o de menos de 50 KB");
+                            : "Mostrar " + hidden[0] + " oculto(s): sin imagen o bajo el mínimo");
                 } else {
                     shortToggle.setVisibility(View.GONE);
                 }
@@ -1064,6 +1068,7 @@ public class MainActivity extends Activity {
                 .setNeutralButton("Reiniciar", null)
                 .create();
         holder[0].setOnDismissListener(d -> videosRefresh = null);
+        refreshRef[0] = refresh;
         holder[0].show();
         holder[0].getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
             resetVideos(t);
@@ -1092,6 +1097,60 @@ public class MainActivity extends Activity {
         return bar;
     }
 
+    /** Fila "Ocultar menores de [ ] KB o [ ] px" con valores libres que se recuerdan. */
+    private LinearLayout filterRow(Context dc, String[] keys, int[] defs, String[] units, Runnable onChange) {
+        LinearLayout row = new LinearLayout(dc);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(20), dp(2), dp(20), dp(2));
+        TextView lead = new TextView(dc);
+        lead.setText("Ocultar menores de");
+        lead.setTextSize(13);
+        row.addView(lead);
+        for (int i = 0; i < keys.length; i++) {
+            final String key = keys[i];
+            if (i > 0) {
+                TextView or = new TextView(dc);
+                or.setText(" o");
+                or.setTextSize(13);
+                row.addView(or);
+            }
+            EditText f = new EditText(dc);
+            f.setInputType(InputType.TYPE_CLASS_NUMBER);
+            f.setSingleLine(true);
+            f.setTextSize(14);
+            f.setGravity(Gravity.CENTER);
+            f.setText(String.valueOf(Prefs.get(this).getInt(key, defs[i])));
+            f.setSelectAllOnFocus(true);
+            f.setContentDescription("Mínimo en " + units[i]);
+            f.addTextChangedListener(new android.text.TextWatcher() {
+                @Override
+                public void beforeTextChanged(CharSequence c, int a, int b, int d) {
+                }
+
+                @Override
+                public void onTextChanged(CharSequence c, int a, int b, int d) {
+                }
+
+                @Override
+                public void afterTextChanged(android.text.Editable e) {
+                    int v = 0;
+                    try {
+                        v = Integer.parseInt(e.toString().trim());
+                    } catch (Exception ignored) {
+                    }
+                    Prefs.get(MainActivity.this).edit().putInt(key, Math.max(0, v)).apply();
+                    onChange.run();
+                }
+            });
+            row.addView(f, new LinearLayout.LayoutParams(dp(64), ViewGroup.LayoutParams.WRAP_CONTENT));
+            TextView u = new TextView(dc);
+            u.setText(units[i]);
+            u.setTextSize(13);
+            row.addView(u);
+        }
+        return row;
+    }
+
     private static final String IMAGES_JS =
             "(function(){var a=[];try{document.querySelectorAll('img').forEach(function(i){var u=i.currentSrc||i.src;"
             + "if(u&&u.indexOf('http')===0)a.push([u,i.naturalWidth||0,i.naturalHeight||0]);});}catch(e){}"
@@ -1111,6 +1170,9 @@ public class MainActivity extends Activity {
             holder[0].dismiss();
             showVideos();
         }));
+        final Runnable[] refreshRef = new Runnable[1];
+        outer.addView(filterRow(dc, new String[]{"min_kb_img", "min_px_img"}, new int[]{10, 100}, new String[]{"KB", "px"},
+                () -> { if (refreshRef[0] != null) refreshRef[0].run(); }));
         ScrollView scroll = new ScrollView(dc);
         final LinearLayout grid = new LinearLayout(dc);
         grid.setOrientation(LinearLayout.VERTICAL);
@@ -1134,11 +1196,13 @@ public class MainActivity extends Activity {
                     all = new ArrayList<>(t.images.values());
                 }
                 visible.clear();
+                int minKbImg = Prefs.get(MainActivity.this).getInt("min_kb_img", 10);
+                int minPxImg = Prefs.get(MainActivity.this).getInt("min_px_img", 100);
                 int hidden = 0, selected = 0, loading = 0;
                 for (Preview.ImageInfo i : all) {
                     Preview.probeImage(i, ua, this);
                     if (!i.done) loading++;
-                    if (i.hidden()) {
+                    if (i.hidden(minKbImg, minPxImg)) {
                         hidden++;
                         i.selected = false;
                         if (!showHidden[0]) continue;
@@ -1206,7 +1270,7 @@ public class MainActivity extends Activity {
                 }
                 holder[0].setTitle(visible.size() + " imagen(es)" + (loading > 0 ? " · analizando " + loading : ""));
                 toggle.setVisibility(hidden > 0 || showHidden[0] ? View.VISIBLE : View.GONE);
-                toggle.setText(showHidden[0] ? "Volver a ocultar" : "Mostrar " + hidden + " oculta(s): íconos o de menos de 50 KB");
+                toggle.setText(showHidden[0] ? "Volver a ocultar" : "Mostrar " + hidden + " oculta(s): no cargaron o bajo el mínimo");
                 Button dl = holder[0].getButton(AlertDialog.BUTTON_POSITIVE);
                 if (dl != null) {
                     dl.setText(selected > 0 ? "Descargar (" + selected + ")" : "Descargar");
@@ -1226,6 +1290,7 @@ public class MainActivity extends Activity {
                 .setNegativeButton("Cerrar", null)
                 .create();
         holder[0].setOnDismissListener(d -> imagesRefresh = null);
+        refreshRef[0] = refresh;
         holder[0].show();
         holder[0].getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
             boolean allSel = true;
