@@ -742,8 +742,8 @@ public class MainActivity extends Activity {
         for (Preview.Info i : all) {
             if (variants.contains(i.url)) continue;
             boolean tiny = i.done && i.sizeBytes > 0 && i.sizeBytes < 50 * 1024;
-            boolean empty = i.done && i.thumb == null && i.durationMs <= 0;
-            if (i.isShort() || tiny || empty) {
+            boolean noImage = i.done && i.thumb == null;
+            if (tiny || noImage) {
                 shorts++;
                 if (!showShort) continue;
             }
@@ -880,7 +880,7 @@ public class MainActivity extends Activity {
                 if (hidden[0] > 0 || showShort[0]) {
                     shortToggle.setVisibility(View.VISIBLE);
                     shortToggle.setText(showShort[0] ? "Volver a ocultar"
-                            : "Mostrar " + hidden[0] + " oculto(s): cortos, pequeños o sin datos");
+                            : "Mostrar " + hidden[0] + " oculto(s): sin imagen o de menos de 50 KB");
                 } else {
                     shortToggle.setVisibility(View.GONE);
                 }
