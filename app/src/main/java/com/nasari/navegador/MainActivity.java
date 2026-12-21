@@ -150,6 +150,13 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStop() {
+        super.onStop();
+        saveTabs();
+        CookieManager.getInstance().flush();
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
         saveTabs();
@@ -358,12 +365,26 @@ public class MainActivity extends Activity {
     // ---------- Pestañas ----------
 
     private Tab newTab(String url, boolean select) {
+        return newTab(url, select, null);
+    }
+
+    private Tab newTab(String url, boolean select, Bundle state) {
         Tab t = new Tab();
         t.desktop = Prefs.bool(this, Prefs.DESKTOP, false);
         t.web = new WebView(this);
         setupWebView(t);
         tabs.add(t);
-        if (url != null) t.web.loadUrl(url);
+        boolean restored = false;
+        if (state != null) {
+            try {
+                restored = t.web.restoreState(state) != null;
+                if (restored && url != null) t.pageUrl = url;
+            } catch (Exception ignored) {
+            }
+        }
+        if (restored) {
+            // historial recuperado
+        } else if (url != null) t.web.loadUrl(url);
         else t.web.loadDataWithBaseURL(null, homeHtml(), "text/html", "utf-8", null);
         if (select) select(t);
         else updateChrome();
@@ -393,17 +414,60 @@ public class MainActivity extends Activity {
         else updateChrome();
     }
 
+    private java.io.File tabsDir() {
+        java.io.File d = new java.io.File(getFilesDir(), "pestanas");
+        if (!d.exists()) d.mkdirs();
+        return d;
+    }
+
+    /** Guarda las pestañas abiertas con su historial de atrás/adelante. */
     private void saveTabs() {
         JSONArray a = new JSONArray();
-        for (Tab t : tabs) if (t.pageUrl.startsWith("http")) a.put(t.pageUrl);
+        java.io.File dir = tabsDir();
+        java.io.File[] old = dir.listFiles();
+        if (old != null) for (java.io.File f : old) f.delete();
+        int n = 0;
+        for (Tab t : tabs) {
+            if (!t.pageUrl.startsWith("http")) continue;
+            a.put(t.pageUrl);
+            try {
+                Bundle b = new Bundle();
+                t.web.saveState(b);
+                android.os.Parcel p = android.os.Parcel.obtain();
+                b.writeToParcel(p, 0);
+                byte[] bytes = p.marshall();
+                p.recycle();
+                try (java.io.FileOutputStream out = new java.io.FileOutputStream(new java.io.File(dir, n + ".bin"))) {
+                    out.write(bytes);
+                }
+            } catch (Exception ignored) {
+            }
+            n++;
+        }
         Prefs.get(this).edit().putString("pestanas", a.toString())
                 .putInt("pestana_actual", Math.max(0, tabs.indexOf(current))).apply();
+    }
+
+    private Bundle readState(int i) {
+        java.io.File f = new java.io.File(tabsDir(), i + ".bin");
+        if (!f.exists()) return null;
+        try {
+            byte[] bytes = java.nio.file.Files.readAllBytes(f.toPath());
+            android.os.Parcel p = android.os.Parcel.obtain();
+            p.unmarshall(bytes, 0, bytes.length);
+            p.setDataPosition(0);
+            Bundle b = p.readBundle(getClassLoader());
+            p.recycle();
+            return b;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private void restoreTabs() {
         try {
             JSONArray a = new JSONArray(Prefs.get(this).getString("pestanas", "[]"));
-            for (int i = 0; i < a.length(); i++) newTab(a.getString(i), false);
+            for (int i = 0; i < a.length(); i++) newTab(a.getString(i), false, readState(i));
             if (!tabs.isEmpty()) {
                 int cur = Prefs.get(this).getInt("pestana_actual", 0);
                 select(tabs.get(Math.min(cur, tabs.size() - 1)));
@@ -571,6 +635,7 @@ public class MainActivity extends Activity {
                     String title = view.getTitle();
                     if (title != null) t.title = title;
                     Db.get(MainActivity.this).addHistory(url, t.title);
+                    CookieManager.getInstance().flush(); // guarda la sesión de la página en el teléfono
                 }
                 view.evaluateJavascript(SCAN_JS, null);
                 if (hideBoxes && adLevel > 0 && !siteAllowed(t)) {
