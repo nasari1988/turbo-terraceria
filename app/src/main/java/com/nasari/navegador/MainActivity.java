@@ -77,7 +77,7 @@ public class MainActivity extends Activity {
             + "function scan(){try{document.querySelectorAll('video,source,audio').forEach(function(v){var p=v.tagName==='VIDEO'&&!v.paused;rep(v.currentSrc,p);rep(v.src,p);});}catch(e){}}"
             + "['play','playing'].forEach(function(ev){document.addEventListener(ev,function(e){var t=e.target;if(t&&t.tagName){rep(t.currentSrc,true);rep(t.src,true);}},true);});"
             + "['loadedmetadata','loadstart'].forEach(function(ev){document.addEventListener(ev,function(e){var t=e.target;if(t&&t.tagName){rep(t.currentSrc,false);rep(t.src,false);}},true);});"
-            + "setInterval(scan,2000);"
+            + "window.__vbScan=scan;setInterval(scan,2000);"
             + "try{var of=window.fetch;if(of){window.fetch=function(i){try{chk(typeof i==='string'?i:(i&&i.url));}catch(e){}return of.apply(this,arguments);};}}catch(e){}"
             + "try{var oo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){chk(u);return oo.apply(this,arguments);};}catch(e){}"
             + "})();";
@@ -876,6 +876,12 @@ public class MainActivity extends Activity {
                     });
                     list.addView(row);
                 }
+                if (rows.isEmpty()) {
+                    TextView msg = new TextView(dc);
+                    msg.setText("Buscando videos en esta página…\n\nSi el video que buscas no aparece, dale play otra vez unos segundos.");
+                    msg.setPadding(dp(12), dp(16), dp(12), dp(16));
+                    list.addView(msg);
+                }
                 holder[0].setTitle(rows.size() == 1 ? "1 video en esta página" : rows.size() + " videos en esta página");
                 if (hidden[0] > 0 || showShort[0]) {
                     shortToggle.setVisibility(View.VISIBLE);
@@ -899,11 +905,34 @@ public class MainActivity extends Activity {
                     downloadAll(t, urls);
                 })
                 .setNegativeButton("Cerrar", null)
+                .setNeutralButton("Reiniciar", null)
                 .create();
         holder[0].setOnDismissListener(d -> videosRefresh = null);
         holder[0].show();
+        holder[0].getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+            resetVideos(t);
+            showShort[0] = false;
+            refresh.run();
+            toast("Lista reiniciada, buscando de nuevo…");
+        });
         videosRefresh = refresh;
         refresh.run();
+    }
+
+    /** Borra lo acumulado (menos lo que se está reproduciendo) y vuelve a buscar en la página actual. */
+    private void resetVideos(Tab t) {
+        synchronized (t.infos) {
+            java.util.Iterator<Map.Entry<String, Preview.Info>> it = t.infos.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<String, Preview.Info> e = it.next();
+                if (!e.getValue().playing) {
+                    it.remove();
+                    t.videos.remove(e.getKey());
+                }
+            }
+        }
+        t.web.evaluateJavascript("window.__vbScan&&window.__vbScan()", null);
+        updateChrome();
     }
 
     /** Ventana con la vista previa del video antes de bajarlo. */
