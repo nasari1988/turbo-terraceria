@@ -1,0 +1,265 @@
+package com.nasari.navegador;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.media.MediaMetadataRetriever;
+import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.LruCache;
+import android.util.Size;
+import android.webkit.CookieManager;
+import android.widget.ImageView;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.net.HttpURLConnection;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import javax.crypto.Cipher;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+
+/** Miniaturas y datos (duración, calidad, tamaño) de un video antes de bajarlo. */
+public final class Preview {
+
+    /** Lo que sabemos de un video encontrado en la página. */
+    public static class Info {
+        public final String url;
+        public volatile String referer;
+        public volatile boolean playing;
+        public final long foundAt = System.currentTimeMillis();
+        public volatile boolean started, done, failed;
+        public volatile long durationMs;
+        public volatile int width, height;
+        public volatile long sizeBytes;
+        public volatile Bitmap thumb;
+        public volatile List<String> variantUrls = new ArrayList<>();
+
+        public Info(String url, String referer) {
+            this.url = url;
+            this.referer = referer;
+        }
+
+        public boolean hls() {
+            return url.toLowerCase(Locale.ROOT).contains(".m3u8");
+        }
+
+        public boolean dash() {
+            return url.toLowerCase(Locale.ROOT).contains(".mpd");
+        }
+
+        public boolean isShort() {
+            return done && durationMs > 0 && durationMs < 8000;
+        }
+
+        public String summary() {
+            if (!done) return "Analizando…";
+            List<String> parts = new ArrayList<>();
+            if (height > 0) parts.add(height + "p");
+            if (durationMs > 0) parts.add(duration(durationMs));
+            if (sizeBytes > 0) parts.add("≈ " + Ui.size(sizeBytes));
+            if (parts.isEmpty()) return failed ? "Sin vista previa" : "Video";
+            return android.text.TextUtils.join(" · ", parts);
+        }
+    }
+
+    public static String duration(long ms) {
+        long s = ms / 1000;
+        if (s >= 3600) return String.format(Locale.US, "%d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60);
+        return String.format(Locale.US, "%d:%02d", s / 60, s % 60);
+    }
+
+    private static final ExecutorService pool = Executors.newFixedThreadPool(2);
+    private static final Handler main = new Handler(Looper.getMainLooper());
+
+    public static Map<String, String> headers(String url, String referer, String ua) {
+        Map<String, String> h = new HashMap<>();
+        if (ua != null) h.put("User-Agent", ua);
+        if (referer != null && referer.startsWith("http")) h.put("Referer", referer);
+        try {
+            String c = CookieManager.getInstance().getCookie(url);
+            if (c != null) h.put("Cookie", c);
+        } catch (Exception ignored) {
+        }
+        return h;
+    }
+
+    /** Analiza el video en segundo plano y avisa en el hilo principal cuando termina. */
+    public static void probe(final Context ctx, final Info info, final String ua, final Runnable onUpdate) {
+        if (info.started) return;
+        info.started = true;
+        pool.execute(() -> {
+            try {
+                if (info.dash()) info.failed = true;
+                else if (info.hls()) probeHls(ctx, info, ua);
+                else probeFile(info, ua);
+            } catch (Throwable e) {
+                info.failed = true;
+            }
+            info.done = true;
+            main.post(onUpdate);
+        });
+    }
+
+    private static Bitmap scale(Bitmap b) {
+        if (b == null) return null;
+        int w = 320;
+        if (b.getWidth() <= w) return b;
+        int h = Math.max(1, b.getHeight() * w / b.getWidth());
+        Bitmap s = Bitmap.createScaledBitmap(b, w, h, true);
+        if (s != b) b.recycle();
+        return s;
+    }
+
+    private static void readMeta(Info info, MediaMetadataRetriever r) {
+        try {
+            String d = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+            if (d != null && info.durationMs <= 0) info.durationMs = Long.parseLong(d);
+        } catch (Exception ignored) {
+        }
+        try {
+            String w = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH);
+            String h = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT);
+            String rot = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION);
+            if (w != null && h != null && info.height <= 0) {
+                int iw = Integer.parseInt(w), ih = Integer.parseInt(h);
+                boolean turned = "90".equals(rot) || "270".equals(rot);
+                info.width = turned ? ih : iw;
+                info.height = turned ? iw : ih;
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static void probeFile(Info info, String ua) throws Exception {
+        // Tamaño: se pide solo el primer byte para leer el total.
+        try {
+            HttpURLConnection c = Hls.open(info.url, info.referer, ua);
+            c.setRequestProperty("Range", "bytes=0-0");
+            int code = c.getResponseCode();
+            String range = c.getHeaderField("Content-Range");
+            if (code == 206 && range != null && range.contains("/")) {
+                try { info.sizeBytes = Long.parseLong(range.substring(range.lastIndexOf('/') + 1).trim()); } catch (Exception ignored) {}
+            } else if (code == 200) {
+                info.sizeBytes = c.getContentLengthLong();
+            }
+            c.disconnect();
+        } catch (Exception ignored) {
+        }
+        MediaMetadataRetriever r = new MediaMetadataRetriever();
+        try {
+            r.setDataSource(info.url, headers(info.url, info.referer, ua));
+            readMeta(info, r);
+            long at = info.durationMs > 10000 ? 3_000_000L : 500_000L;
+            Bitmap b = r.getFrameAtTime(at, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+            if (b == null) b = r.getFrameAtTime();
+            info.thumb = scale(b);
+            if (info.thumb == null) info.failed = true;
+        } finally {
+            try { r.release(); } catch (Exception ignored) {}
+        }
+    }
+
+    private static void probeHls(Context ctx, Info info, String ua) throws Exception {
+        String url = info.url;
+        String body = Hls.text(url, info.referer, ua);
+        List<Hls.Variant> vs = Hls.variants(url, body);
+        long bestBw = 0;
+        if (!vs.isEmpty()) {
+            List<String> urls = new ArrayList<>();
+            for (Hls.Variant v : vs) urls.add(v.url);
+            info.variantUrls = urls;
+            Hls.Variant best = vs.get(0);
+            Hls.Variant small = vs.get(vs.size() - 1);
+            bestBw = best.bandwidth;
+            if (best.height > 0) info.height = best.height;
+            url = small.url;
+            body = Hls.text(url, info.referer, ua);
+        }
+        Hls.Media m = Hls.media(url, body);
+        info.durationMs = (long) (m.seconds * 1000);
+        if (bestBw > 0 && m.seconds > 0) info.sizeBytes = (long) (bestBw / 8.0 * m.seconds);
+
+        // Miniatura: baja un solo pedazo de la calidad más baja.
+        int idx = Math.min(m.segments.size() - 1, m.segments.size() > 3 ? 2 : 0);
+        Hls.Segment s = m.segments.get(idx);
+        byte[] data = Hls.fetch(s.url, info.referer, ua);
+        if (s.keyUrl != null) {
+            byte[] key = Hls.fetch(s.keyUrl, info.referer, ua);
+            byte[] iv = s.iv;
+            if (iv == null) {
+                iv = new byte[16];
+                long v = s.sequence;
+                for (int b = 15; b >= 8; b--) { iv[b] = (byte) (v & 0xff); v >>= 8; }
+            }
+            Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
+            cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"), new IvParameterSpec(iv));
+            data = cipher.doFinal(data);
+        }
+        File tmp = new File(ctx.getCacheDir(), "vista_" + Math.abs(info.url.hashCode()) + (m.mapUrl != null ? ".mp4" : ".ts"));
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            if (m.mapUrl != null) out.write(Hls.fetch(m.mapUrl, info.referer, ua));
+            out.write(data);
+        }
+        MediaMetadataRetriever r = new MediaMetadataRetriever();
+        try {
+            r.setDataSource(tmp.getAbsolutePath());
+            long keepDuration = info.durationMs;
+            int keepHeight = info.height;
+            readMeta(info, r);
+            info.durationMs = keepDuration > 0 ? keepDuration : info.durationMs;
+            if (keepHeight > 0) info.height = keepHeight;
+            Bitmap b = r.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+            if (b == null) b = r.getFrameAtTime();
+            info.thumb = scale(b);
+        } finally {
+            try { r.release(); } catch (Exception ignored) {}
+            tmp.delete();
+        }
+    }
+
+    // ---------- Miniaturas de archivos ya descargados ----------
+
+    private static final LruCache<String, Bitmap> cache = new LruCache<String, Bitmap>(8 * 1024 * 1024) {
+        @Override
+        protected int sizeOf(String key, Bitmap value) {
+            return value.getByteCount();
+        }
+    };
+
+    /** Pone la miniatura de un archivo descargado en el ImageView (en segundo plano, con caché). */
+    public static void thumbOf(final Context ctx, final String uri, final ImageView view) {
+        view.setTag(uri);
+        Bitmap c = uri == null ? null : cache.get(uri);
+        view.setImageBitmap(c);
+        if (c != null || uri == null) return;
+        pool.execute(() -> {
+            Bitmap b = null;
+            try {
+                b = ctx.getContentResolver().loadThumbnail(Uri.parse(uri), new Size(320, 180), null);
+            } catch (Exception e) {
+                MediaMetadataRetriever r = new MediaMetadataRetriever();
+                try {
+                    r.setDataSource(ctx, Uri.parse(uri));
+                    b = scale(r.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC));
+                } catch (Exception ignored) {
+                } finally {
+                    try { r.release(); } catch (Exception ignored) {}
+                }
+            }
+            if (b == null) return;
+            cache.put(uri, b);
+            final Bitmap fb = b;
+            main.post(() -> {
+                if (uri.equals(view.getTag())) view.setImageBitmap(fb);
+            });
+        });
+    }
+}

@@ -72,10 +72,11 @@ public class MainActivity extends Activity {
 
     private static final String SCAN_JS =
             "(function(){if(window.__vb)return;window.__vb=1;"
-            + "function rep(u){try{if(u&&typeof u==='string'&&u.indexOf('data:')!==0)VidBridge.found(String(u),String(location.href));}catch(e){}}"
-            + "function chk(u){try{if(u&&/\\.(m3u8|mp4|webm|mpd|m4v|mov)(\\?|#|$)/i.test(String(u)))rep(new URL(String(u),location.href).href);}catch(e){}}"
-            + "function scan(){try{document.querySelectorAll('video,source,audio').forEach(function(v){rep(v.currentSrc);rep(v.src);});}catch(e){}}"
-            + "['play','loadedmetadata','loadstart'].forEach(function(ev){document.addEventListener(ev,function(e){var t=e.target;if(t&&t.tagName){rep(t.currentSrc);rep(t.src);}},true);});"
+            + "function rep(u,p){try{if(u&&typeof u==='string'&&u.indexOf('data:')!==0)VidBridge.found(String(u),String(location.href),p?1:0);}catch(e){}}"
+            + "function chk(u){try{if(u&&/\\.(m3u8|mp4|webm|mpd|m4v|mov)(\\?|#|$)/i.test(String(u)))rep(new URL(String(u),location.href).href,false);}catch(e){}}"
+            + "function scan(){try{document.querySelectorAll('video,source,audio').forEach(function(v){var p=v.tagName==='VIDEO'&&!v.paused;rep(v.currentSrc,p);rep(v.src,p);});}catch(e){}}"
+            + "['play','playing'].forEach(function(ev){document.addEventListener(ev,function(e){var t=e.target;if(t&&t.tagName){rep(t.currentSrc,true);rep(t.src,true);}},true);});"
+            + "['loadedmetadata','loadstart'].forEach(function(ev){document.addEventListener(ev,function(e){var t=e.target;if(t&&t.tagName){rep(t.currentSrc,false);rep(t.src,false);}},true);});"
             + "setInterval(scan,2000);"
             + "try{var of=window.fetch;if(of){window.fetch=function(i){try{chk(typeof i==='string'?i:(i&&i.url));}catch(e){}return of.apply(this,arguments);};}}catch(e){}"
             + "try{var oo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){chk(u);return oo.apply(this,arguments);};}catch(e){}"
@@ -90,6 +91,7 @@ public class MainActivity extends Activity {
         volatile int blocked = 0;
         boolean desktop;
         final Map<String, String> videos = Collections.synchronizedMap(new LinkedHashMap<>());
+        final Map<String, Preview.Info> infos = Collections.synchronizedMap(new LinkedHashMap<>());
     }
 
     private Ui ui;
@@ -514,7 +516,7 @@ public class MainActivity extends Activity {
                     return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
                 }
                 String path = request.getUrl().getPath();
-                if (MEDIA.matcher(path == null ? "" : path).find() || MEDIA.matcher(u).find()) addVideo(t, u);
+                if (MEDIA.matcher(path == null ? "" : path).find() || MEDIA.matcher(u).find()) addVideo(t, u, false);
                 return null;
             }
 
@@ -523,6 +525,7 @@ public class MainActivity extends Activity {
                 if (url != null && !url.startsWith("data:") && !url.equals(t.pageUrl)) {
                     t.pageUrl = url;
                     t.videos.clear();
+                    t.infos.clear();
                     t.sawBlob = false;
                     t.blocked = 0;
                 }
@@ -651,7 +654,7 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void found(String url, String page) {
+        public void found(String url, String page, int playing) {
             if (url == null) return;
             if (url.startsWith("blob:")) {
                 tab.sawBlob = true;
@@ -659,16 +662,27 @@ public class MainActivity extends Activity {
             }
             if (!url.startsWith("http")) return;
             if (AdBlocker.isAd(url, adLevel)) return;
-            addVideo(tab, url);
+            addVideo(tab, url, playing == 1);
         }
     }
 
-    private void addVideo(Tab t, String url) {
+    private void addVideo(Tab t, String url, boolean playing) {
         String lower = url.toLowerCase(Locale.ROOT);
         if (lower.matches(".*\\.(ts|m4s|aac|vtt|srt|jpg|jpeg|png|gif|webp)(\\?.*)?$")) return;
-        if (t.videos.containsKey(url)) return;
+        Preview.Info existing = t.infos.get(url);
+        if (existing != null) {
+            if (playing && !existing.playing) {
+                existing.playing = true;
+                if (videosRefresh != null) runOnUiThread(videosRefresh);
+            }
+            return;
+        }
         t.videos.put(url, t.pageUrl);
+        Preview.Info info = new Preview.Info(url, t.pageUrl);
+        info.playing = playing;
+        t.infos.put(url, info);
         updateIfCurrent(t);
+        if (videosRefresh != null) runOnUiThread(videosRefresh);
     }
 
     private void go(String input) {
@@ -704,28 +718,247 @@ public class MainActivity extends Activity {
         return Storage.safeName(title);
     }
 
+    private Runnable videosRefresh;
+
+    private static String kindLabel(String url) {
+        String lower = url.toLowerCase(Locale.ROOT);
+        if (lower.contains(".m3u8")) return "Transmisión HLS";
+        if (lower.contains(".mpd")) return "DASH (no se puede bajar)";
+        for (String e : new String[]{"mp4", "webm", "mkv", "mov", "m4v", "3gp", "flv", "avi"})
+            if (lower.contains("." + e)) return e.toUpperCase(Locale.ROOT);
+        return "Video";
+    }
+
+    /** Videos a mostrar: sin las calidades sueltas de un mismo video y, si se pide, sin clips cortos. */
+    private List<Preview.Info> visibleVideos(Tab t, boolean showShort, int[] hiddenShort) {
+        List<Preview.Info> all;
+        synchronized (t.infos) {
+            all = new ArrayList<>(t.infos.values());
+        }
+        java.util.Set<String> variants = new java.util.HashSet<>();
+        for (Preview.Info i : all) variants.addAll(i.variantUrls);
+        List<Preview.Info> out = new ArrayList<>();
+        int shorts = 0;
+        for (Preview.Info i : all) {
+            if (variants.contains(i.url)) continue;
+            if (i.isShort()) {
+                shorts++;
+                if (!showShort) continue;
+            }
+            out.add(i);
+        }
+        hiddenShort[0] = shorts;
+        out.sort((x, y) -> {
+            if (x.playing != y.playing) return x.playing ? -1 : 1;
+            if (x.durationMs != y.durationMs) return Long.compare(y.durationMs, x.durationMs);
+            return Long.compare(y.foundAt, x.foundAt);
+        });
+        return out;
+    }
+
+    /** Cuadro de miniatura con botón de reproducir y duración. */
+    private FrameLayout thumbBox(Context dc, Preview.Info info, int wDp, int hDp) {
+        FrameLayout f = new FrameLayout(dc);
+        f.setBackground(Ui.round(0xFF111418, dp(8)));
+        f.setClipToOutline(true);
+        android.widget.ImageView img = new android.widget.ImageView(dc);
+        img.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+        if (info.thumb != null) img.setImageBitmap(info.thumb);
+        f.addView(img, new FrameLayout.LayoutParams(dp(wDp), dp(hDp)));
+        TextView play = new TextView(dc);
+        play.setText(info.done ? "▶" : "…");
+        play.setTextColor(Color.WHITE);
+        play.setTextSize(18);
+        play.setGravity(Gravity.CENTER);
+        play.setBackground(Ui.round(0x66000000, dp(18)));
+        FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(dp(36), dp(36));
+        plp.gravity = Gravity.CENTER;
+        f.addView(play, plp);
+        if (info.durationMs > 0) {
+            TextView d = new TextView(dc);
+            d.setText(Preview.duration(info.durationMs));
+            d.setTextColor(Color.WHITE);
+            d.setTextSize(11);
+            d.setPadding(dp(4), dp(1), dp(4), dp(1));
+            d.setBackground(Ui.round(0xB3000000, dp(4)));
+            FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            dlp.gravity = Gravity.BOTTOM | Gravity.END;
+            dlp.setMargins(0, 0, dp(4), dp(4));
+            f.addView(d, dlp);
+        }
+        f.setContentDescription("Ver vista previa");
+        return f;
+    }
+
     private void showVideos() {
         if (current == null) return;
         final Tab t = current;
-        final List<String> list;
-        synchronized (t.videos) {
-            list = new ArrayList<>(t.videos.keySet());
-        }
-        if (list.isEmpty()) {
+        if (t.infos.isEmpty()) {
             String msg = "Todavía no encontré videos en esta página.\n\nDale play al video unos segundos y vuelve a tocar este botón.";
             if (t.sawBlob) msg += "\n\nEsta página reproduce el video por partes. Si no aparece nada, prueba \"Modo escritorio\" en el menú ⋮.";
             ui.dialog(this).setTitle("Videos").setMessage(msg).setPositiveButton("OK", null).show();
             return;
         }
-        Collections.reverse(list);
-        String[] items = new String[list.size()];
-        for (int i = 0; i < list.size(); i++) items[i] = label(list.get(i));
-        AlertDialog.Builder b = ui.dialog(this)
-                .setTitle("Videos encontrados (" + list.size() + ")")
-                .setItems(items, (d, which) -> downloadSheet(t, list.get(which), null))
-                .setNegativeButton("Cerrar", null);
-        if (list.size() > 1) b.setPositiveButton("Descargar todos", (d, w) -> downloadAll(t, list));
-        b.show();
+        final Context dc = ui.dialogContext(this);
+        final String ua = t.web.getSettings().getUserAgentString();
+        final boolean[] showShort = {false};
+        final int[] hidden = {0};
+        final List<Preview.Info> rows = new ArrayList<>();
+
+        LinearLayout outer = new LinearLayout(dc);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        ScrollView scroll = new ScrollView(dc);
+        final LinearLayout list = new LinearLayout(dc);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(dp(12), dp(4), dp(12), dp(4));
+        scroll.addView(list);
+        outer.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final TextView shortToggle = new TextView(dc);
+        shortToggle.setTextColor(ui.accentText);
+        shortToggle.setTextSize(14);
+        shortToggle.setGravity(Gravity.CENTER_VERTICAL);
+        shortToggle.setPadding(dp(24), 0, dp(24), 0);
+        shortToggle.setMinHeight(dp(44));
+        outer.addView(shortToggle);
+
+        final AlertDialog[] holder = new AlertDialog[1];
+        final Runnable refresh = new Runnable() {
+            @Override
+            public void run() {
+                if (holder[0] == null || !holder[0].isShowing()) return;
+                rows.clear();
+                rows.addAll(visibleVideos(t, showShort[0], hidden));
+                list.removeAllViews();
+                for (final Preview.Info info : rows) {
+                    Preview.probe(MainActivity.this, info, ua, this);
+                    LinearLayout row = new LinearLayout(dc);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setPadding(dp(6), dp(8), dp(6), dp(8));
+                    FrameLayout thumb = thumbBox(dc, info, 120, 68);
+                    thumb.setOnClickListener(v -> previewDialog(t, info));
+                    row.addView(thumb);
+                    LinearLayout col = new LinearLayout(dc);
+                    col.setOrientation(LinearLayout.VERTICAL);
+                    col.setPadding(dp(12), 0, 0, 0);
+                    if (info.playing) {
+                        TextView chip = new TextView(dc);
+                        chip.setText("Reproduciendo ahora");
+                        chip.setTextSize(11);
+                        chip.setTextColor(ui.onAccent);
+                        chip.setPadding(dp(6), dp(1), dp(6), dp(1));
+                        chip.setBackground(Ui.round(ui.accent, dp(4)));
+                        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                        clp.bottomMargin = dp(3);
+                        col.addView(chip, clp);
+                    }
+                    TextView main = new TextView(dc);
+                    main.setText(info.summary());
+                    main.setTextSize(15);
+                    main.setTypeface(null, android.graphics.Typeface.BOLD);
+                    col.addView(main);
+                    TextView sub = new TextView(dc);
+                    String host = AdBlocker.host(info.url);
+                    sub.setText(kindLabel(info.url) + (host != null ? " · " + host : ""));
+                    sub.setTextSize(12);
+                    sub.setAlpha(0.7f);
+                    sub.setSingleLine(true);
+                    sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    col.addView(sub);
+                    row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                    row.setOnClickListener(v -> {
+                        holder[0].dismiss();
+                        downloadSheet(t, info.url, null);
+                    });
+                    list.addView(row);
+                }
+                holder[0].setTitle(rows.size() == 1 ? "1 video en esta página" : rows.size() + " videos en esta página");
+                if (hidden[0] > 0 || showShort[0]) {
+                    shortToggle.setVisibility(View.VISIBLE);
+                    shortToggle.setText(showShort[0] ? "Ocultar clips cortos" : "Mostrar " + hidden[0] + " clip(s) corto(s), suelen ser anuncios");
+                } else {
+                    shortToggle.setVisibility(View.GONE);
+                }
+                android.widget.Button all = holder[0].getButton(AlertDialog.BUTTON_POSITIVE);
+                if (all != null) all.setVisibility(rows.size() > 1 ? View.VISIBLE : View.GONE);
+            }
+        };
+        shortToggle.setOnClickListener(v -> {
+            showShort[0] = !showShort[0];
+            refresh.run();
+        });
+        holder[0] = ui.dialog(this).setTitle("Videos en esta página").setView(outer)
+                .setPositiveButton("Descargar todos", (d, w) -> {
+                    List<String> urls = new ArrayList<>();
+                    for (Preview.Info i : rows) urls.add(i.url);
+                    downloadAll(t, urls);
+                })
+                .setNegativeButton("Cerrar", null)
+                .create();
+        holder[0].setOnDismissListener(d -> videosRefresh = null);
+        holder[0].show();
+        videosRefresh = refresh;
+        refresh.run();
+    }
+
+    /** Ventana con la vista previa del video antes de bajarlo. */
+    private void previewDialog(final Tab t, final Preview.Info info) {
+        final Context dc = ui.dialogContext(this);
+        final String ua = t.web.getSettings().getUserAgentString();
+        LinearLayout box = new LinearLayout(dc);
+        box.setOrientation(LinearLayout.VERTICAL);
+        final FrameLayout frame = new FrameLayout(dc);
+        frame.setBackgroundColor(Color.BLACK);
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        int screenH = getResources().getDisplayMetrics().heightPixels;
+        int fw = (int) (screenW * 0.85f);
+        int fh = info.width > 0 && info.height > 0 ? fw * info.height / info.width : fw * 9 / 16;
+        fh = Math.min(fh, (int) (screenH * 0.55f));
+        final android.widget.VideoView vv = new android.widget.VideoView(dc);
+        FrameLayout.LayoutParams vlp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        vlp.gravity = Gravity.CENTER;
+        frame.addView(vv, vlp);
+        final TextView loading = new TextView(dc);
+        loading.setText("Cargando vista previa…");
+        loading.setTextColor(Color.WHITE);
+        FrameLayout.LayoutParams llp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        llp.gravity = Gravity.CENTER;
+        frame.addView(loading, llp);
+        box.addView(frame, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, fh));
+        TextView meta = new TextView(dc);
+        meta.setText(info.summary() + " · " + kindLabel(info.url));
+        meta.setPadding(dp(20), dp(10), dp(20), 0);
+        box.addView(meta);
+
+        android.widget.MediaController mc = new android.widget.MediaController(dc);
+        mc.setAnchorView(frame);
+        vv.setMediaController(mc);
+        vv.setOnPreparedListener(mp -> {
+            loading.setVisibility(View.GONE);
+            int w = mp.getVideoWidth(), h = mp.getVideoHeight();
+            int bw = frame.getWidth(), bh = frame.getHeight();
+            if (w > 0 && h > 0 && bw > 0 && bh > 0) {
+                int vw2 = bw, vh2 = bh;
+                if ((long) bw * h > (long) bh * w) vw2 = (int) ((long) bh * w / h);
+                else vh2 = (int) ((long) bw * h / w);
+                FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(vw2, vh2);
+                p.gravity = Gravity.CENTER;
+                vv.setLayoutParams(p);
+            }
+            vv.start();
+        });
+        vv.setOnErrorListener((mp, what, extra) -> {
+            loading.setText("No se puede previsualizar aquí,\npero puedes intentar descargarlo.");
+            loading.setGravity(Gravity.CENTER);
+            return true;
+        });
+        vv.setVideoURI(Uri.parse(info.url), Preview.headers(info.url, info.referer, ua));
+
+        AlertDialog dlg = ui.dialog(this).setView(box)
+                .setPositiveButton("Descargar", (d, w) -> downloadSheet(t, info.url, null))
+                .setNegativeButton("Cerrar", null)
+                .create();
+        dlg.setOnDismissListener(d -> vv.stopPlayback());
+        dlg.show();
     }
 
     private void downloadAll(final Tab t, final List<String> list) {
@@ -733,7 +966,8 @@ public class MainActivity extends Activity {
         String[] items = new String[list.size()];
         for (int i = 0; i < list.size(); i++) {
             checked[i] = !list.get(i).toLowerCase(Locale.ROOT).contains(".mpd");
-            items[i] = label(list.get(i));
+            Preview.Info info = t.infos.get(list.get(i));
+            items[i] = (info != null ? info.summary() : "Video") + "\n" + kindLabel(list.get(i));
         }
         ui.dialog(this).setTitle("Elige cuáles descargar")
                 .setMultiChoiceItems(items, checked, (d, w, on) -> checked[w] = on)
@@ -775,6 +1009,30 @@ public class MainActivity extends Activity {
         LinearLayout box = new LinearLayout(dc);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(8), dp(20), 0);
+
+        final Preview.Info pinfo = t.infos.get(url);
+        if (pinfo != null) {
+            LinearLayout head = new LinearLayout(dc);
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            head.setPadding(0, 0, 0, dp(10));
+            FrameLayout th = thumbBox(dc, pinfo, 128, 72);
+            th.setOnClickListener(v -> previewDialog(t, pinfo));
+            head.addView(th);
+            LinearLayout hc = new LinearLayout(dc);
+            hc.setOrientation(LinearLayout.VERTICAL);
+            hc.setPadding(dp(12), 0, 0, 0);
+            TextView hs = new TextView(dc);
+            hs.setText(pinfo.summary());
+            hs.setTypeface(null, android.graphics.Typeface.BOLD);
+            hc.addView(hs);
+            TextView hp = new TextView(dc);
+            hp.setText("Toca la imagen para ver la vista previa");
+            hp.setTextSize(12);
+            hp.setAlpha(0.7f);
+            hc.addView(hp);
+            head.addView(hc, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            box.addView(head);
+        }
 
         TextView qTitle = new TextView(dc);
         qTitle.setText("Calidad");
@@ -944,6 +1202,7 @@ public class MainActivity extends Activity {
                     t.pageUrl = "";
                     t.title = "";
                     t.videos.clear();
+                    t.infos.clear();
                     t.web.loadDataWithBaseURL(null, homeHtml(), "text/html", "utf-8", null);
                     updateChrome();
                     break;

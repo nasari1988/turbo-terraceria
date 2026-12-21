@@ -196,10 +196,20 @@ public class PlayerActivity extends Activity {
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 16), Ui.dp(this, 8));
             row.setMinimumHeight(Ui.dp(this, 56));
-            TextView icon = ui.label(this, it.mime != null && it.mime.startsWith("audio/") ? "♪" : "▶", 16, ui.accentText);
+            boolean isAudio = it.mime != null && it.mime.startsWith("audio/");
+            TextView icon = ui.label(this, isAudio ? "♪" : "▶", 16, ui.accentText);
             icon.setGravity(Gravity.CENTER);
-            icon.setBackground(Ui.round(ui.field, Ui.dp(this, 8)));
-            row.addView(icon, new LinearLayout.LayoutParams(Ui.dp(this, 64), Ui.dp(this, 40)));
+            FrameLayout frame = new FrameLayout(this);
+            frame.setBackground(Ui.round(ui.field, Ui.dp(this, 8)));
+            frame.setClipToOutline(true);
+            frame.addView(icon, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            if (!isAudio) {
+                android.widget.ImageView img = new android.widget.ImageView(this);
+                img.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+                frame.addView(img, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                Preview.thumbOf(this, it.outUri, img);
+            }
+            row.addView(frame, new LinearLayout.LayoutParams(Ui.dp(this, 96), Ui.dp(this, 54)));
             LinearLayout col = new LinearLayout(this);
             col.setOrientation(LinearLayout.VERTICAL);
             col.setPadding(Ui.dp(this, 12), 0, 0, 0);

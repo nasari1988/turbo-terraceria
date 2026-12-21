@@ -312,8 +312,14 @@ public class DownloadsActivity extends Activity {
             view.setMinimumHeight(Ui.dp(DownloadsActivity.this, 64));
             icon = ui.label(DownloadsActivity.this, "▶", 16, ui.accentText);
             icon.setGravity(Gravity.CENTER);
-            icon.setBackground(Ui.round(ui.field, Ui.dp(DownloadsActivity.this, 8)));
-            view.addView(icon, new LinearLayout.LayoutParams(Ui.dp(DownloadsActivity.this, 42), Ui.dp(DownloadsActivity.this, 42)));
+            android.widget.FrameLayout frame = new android.widget.FrameLayout(DownloadsActivity.this);
+            frame.setBackground(Ui.round(ui.field, Ui.dp(DownloadsActivity.this, 8)));
+            frame.setClipToOutline(true);
+            frame.addView(icon, new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            thumb = new android.widget.ImageView(DownloadsActivity.this);
+            thumb.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+            frame.addView(thumb, new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            view.addView(frame, new LinearLayout.LayoutParams(Ui.dp(DownloadsActivity.this, 72), Ui.dp(DownloadsActivity.this, 44)));
             LinearLayout col = new LinearLayout(DownloadsActivity.this);
             col.setOrientation(LinearLayout.VERTICAL);
             col.setPadding(Ui.dp(DownloadsActivity.this, 12), 0, 0, 0);
@@ -341,6 +347,7 @@ public class DownloadsActivity extends Activity {
         }
 
         final TextView more;
+        final android.widget.ImageView thumb;
 
         void bind(Db.Item it) {
             more.setTag(it);
@@ -358,6 +365,11 @@ public class DownloadsActivity extends Activity {
             }
             boolean audio = it.mime != null && it.mime.startsWith("audio/");
             icon.setText(it.status == Db.FAILED ? "!" : it.status == Db.PAUSED ? "Ⅱ" : audio ? "♪" : "▶");
+            if (it.status == Db.DONE && it.outUri != null && !audio) Preview.thumbOf(DownloadsActivity.this, it.outUri, thumb);
+            else {
+                thumb.setTag(null);
+                thumb.setImageDrawable(null);
+            }
         }
     }
 }
