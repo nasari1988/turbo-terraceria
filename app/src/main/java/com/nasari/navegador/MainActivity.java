@@ -742,7 +742,8 @@ public class MainActivity extends Activity {
         for (Preview.Info i : all) {
             if (variants.contains(i.url)) continue;
             boolean tiny = i.done && i.sizeBytes > 0 && i.sizeBytes < 50 * 1024;
-            if (i.isShort() || tiny) {
+            boolean empty = i.done && i.thumb == null && i.sizeBytes <= 0 && i.durationMs <= 0;
+            if (i.isShort() || tiny || empty) {
                 shorts++;
                 if (!showShort) continue;
             }
@@ -875,8 +876,8 @@ public class MainActivity extends Activity {
                 holder[0].setTitle(rows.size() == 1 ? "1 video en esta página" : rows.size() + " videos en esta página");
                 if (hidden[0] > 0 || showShort[0]) {
                     shortToggle.setVisibility(View.VISIBLE);
-                    shortToggle.setText(showShort[0] ? "Ocultar clips cortos y archivos pequeños"
-                            : "Mostrar " + hidden[0] + " oculto(s): menos de 8 s o de 50 KB");
+                    shortToggle.setText(showShort[0] ? "Volver a ocultar"
+                            : "Mostrar " + hidden[0] + " oculto(s): cortos, pequeños o sin datos");
                 } else {
                     shortToggle.setVisibility(View.GONE);
                 }
