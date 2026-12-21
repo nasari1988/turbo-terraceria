@@ -76,7 +76,9 @@ public final class Preview {
         return String.format(Locale.US, "%d:%02d", s / 60, s % 60);
     }
 
-    private static final ExecutorService pool = Executors.newFixedThreadPool(2);
+    private static final ExecutorService pool = Executors.newFixedThreadPool(4);
+    private static final ExecutorService thumbs = Executors.newFixedThreadPool(2);
+    private static final long PROBE_TIMEOUT_MS = 15000;
     private static final Handler main = new Handler(Looper.getMainLooper());
 
     public static Map<String, String> headers(String url, String referer, String ua) {
@@ -95,6 +97,14 @@ public final class Preview {
     public static void probe(final Context ctx, final Info info, final String ua, final Runnable onUpdate) {
         if (info.started) return;
         info.started = true;
+        // Si el servidor no responde en 15 s, se da por terminado sin datos.
+        main.postDelayed(() -> {
+            if (!info.done) {
+                info.failed = true;
+                info.done = true;
+                onUpdate.run();
+            }
+        }, PROBE_TIMEOUT_MS);
         pool.execute(() -> {
             try {
                 if (info.dash()) info.failed = true;
@@ -143,6 +153,8 @@ public final class Preview {
         try {
             HttpURLConnection c = Hls.open(info.url, info.referer, ua);
             c.setRequestProperty("Range", "bytes=0-0");
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(8000);
             int code = c.getResponseCode();
             String range = c.getHeaderField("Content-Range");
             if (code == 206 && range != null && range.contains("/")) {
@@ -240,7 +252,7 @@ public final class Preview {
         Bitmap c = uri == null ? null : cache.get(uri);
         view.setImageBitmap(c);
         if (c != null || uri == null) return;
-        pool.execute(() -> {
+        thumbs.execute(() -> {
             Bitmap b = null;
             try {
                 b = ctx.getContentResolver().loadThumbnail(Uri.parse(uri), new Size(320, 180), null);

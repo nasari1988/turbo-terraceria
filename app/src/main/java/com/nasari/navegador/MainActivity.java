@@ -742,7 +742,7 @@ public class MainActivity extends Activity {
         for (Preview.Info i : all) {
             if (variants.contains(i.url)) continue;
             boolean tiny = i.done && i.sizeBytes > 0 && i.sizeBytes < 50 * 1024;
-            boolean empty = i.done && i.thumb == null && i.sizeBytes <= 0 && i.durationMs <= 0;
+            boolean empty = i.done && i.thumb == null && i.durationMs <= 0;
             if (i.isShort() || tiny || empty) {
                 shorts++;
                 if (!showShort) continue;
@@ -752,6 +752,9 @@ public class MainActivity extends Activity {
         hiddenShort[0] = shorts;
         out.sort((x, y) -> {
             if (x.playing != y.playing) return x.playing ? -1 : 1;
+            boolean xt = x.thumb != null, yt = y.thumb != null;
+            if (xt != yt) return xt ? -1 : 1;
+            if (x.done != y.done) return x.done ? -1 : 1;
             if (x.durationMs != y.durationMs) return Long.compare(y.durationMs, x.durationMs);
             return Long.compare(y.foundAt, x.foundAt);
         });
