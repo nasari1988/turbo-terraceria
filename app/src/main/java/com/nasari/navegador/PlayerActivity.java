@@ -5,7 +5,6 @@ import android.app.PictureInPictureParams;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
-import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Bundle;
 import android.util.Rational;
@@ -15,22 +14,28 @@ import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.MediaController;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import android.widget.VideoView;
+
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.Player;
+import androidx.media3.common.VideoSize;
+import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.ui.AspectRatioFrameLayout;
+import androidx.media3.ui.PlayerView;
 
 import java.util.List;
 
-/** Reproductor propio: velocidad, ventana flotante, repetir y lista de Mis videos. */
+/** Reproductor propio con ExoPlayer: velocidad, ventana flotante, repetir, pantalla completa y Mis videos. */
 public class PlayerActivity extends Activity {
 
     public static final String EXTRA_TITLE = "titulo";
     private static final float[] SPEEDS = {0.5f, 1f, 1.25f, 1.5f, 2f};
 
     private Ui ui;
-    private VideoView video;
-    private MediaPlayer player;
+    private PlayerView video;
+    private ExoPlayer player;
     private float speed = 1f;
     private boolean repeat = false;
     private LinearLayout below;
@@ -55,7 +60,13 @@ public class PlayerActivity extends Activity {
 
         videoBox = new FrameLayout(this);
         videoBox.setBackgroundColor(Color.BLACK);
-        video = new VideoView(this);
+        player = new ExoPlayer.Builder(this).build();
+        video = new PlayerView(this);
+        video.setPlayer(player);
+        video.setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FIT);
+        video.setShowNextButton(false);
+        video.setShowPreviousButton(false);
+        video.setKeepScreenOn(true);
         FrameLayout.LayoutParams vlp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
         vlp.gravity = Gravity.CENTER;
         videoBox.addView(video, vlp);
@@ -75,31 +86,21 @@ public class PlayerActivity extends Activity {
         videoBox.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if (r - l != or - ol || b - t != ob - ot) v.post(this::sizeVideo);
         });
-        MediaController mc = new MediaController(this);
-        mc.setAnchorView(videoBox);
-        video.setMediaController(mc);
-        video.setOnPreparedListener(mp -> {
-            player = mp;
-            vw = mp.getVideoWidth();
-            vh = mp.getVideoHeight();
-            mp.setOnVideoSizeChangedListener((p2, w, h) -> {
-                vw = w;
-                vh = h;
+        player.addListener(new Player.Listener() {
+            @Override
+            public void onVideoSizeChanged(VideoSize size) {
+                if (size.width <= 0 || size.height <= 0) return;
+                vw = (int) (size.width * size.pixelWidthHeightRatio);
+                vh = size.height;
                 layoutVideo();
-            });
-            layoutVideo();
-            mp.setLooping(repeat);
-            applySpeed();
-            video.start();
-        });
-        video.setOnCompletionListener(mp -> {
-            if (!repeat) mc.show(0);
-        });
-        video.setOnErrorListener((mp, what, extra) -> {
-            ui.dialog(this).setTitle("No se puede reproducir")
-                    .setMessage("Este formato no lo reproduce el teléfono. Prueba con \"Abrir con otra app\" en Descargas.")
-                    .setPositiveButton("OK", null).show();
-            return true;
+            }
+
+            @Override
+            public void onPlayerError(PlaybackException error) {
+                ui.dialog(PlayerActivity.this).setTitle("No se puede reproducir")
+                        .setMessage("Este archivo no se pudo abrir. Prueba con \"Abrir con otra app\" en Descargas.")
+                        .setPositiveButton("OK", null).show();
+            }
         });
         root.addView(videoBox, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 240)));
 
@@ -140,7 +141,7 @@ public class PlayerActivity extends Activity {
         repeatBtn = tool("Repetir");
         repeatBtn.setOnClickListener(v -> {
             repeat = !repeat;
-            if (player != null) player.setLooping(repeat);
+            player.setRepeatMode(repeat ? Player.REPEAT_MODE_ONE : Player.REPEAT_MODE_OFF);
             paintButtons();
         });
         Button share = tool("Compartir");
@@ -231,8 +232,13 @@ public class PlayerActivity extends Activity {
         String t = i.getStringExtra(EXTRA_TITLE);
         if (t == null) t = uri.getLastPathSegment();
         titleView.setText(t);
-        player = null;
-        video.setVideoURI(uri);
+        vw = 0;
+        vh = 0;
+        player.setMediaItem(MediaItem.fromUri(uri));
+        player.setRepeatMode(repeat ? Player.REPEAT_MODE_ONE : Player.REPEAT_MODE_OFF);
+        player.setPlaybackSpeed(speed);
+        player.prepare();
+        player.play();
         paintButtons();
     }
 
@@ -243,14 +249,7 @@ public class PlayerActivity extends Activity {
     }
 
     private void applySpeed() {
-        if (player != null) {
-            try {
-                boolean wasPlaying = player.isPlaying();
-                player.setPlaybackParams(player.getPlaybackParams().setSpeed(speed));
-                if (!wasPlaying) player.pause();
-            } catch (Exception ignored) {
-            }
-        }
+        player.setPlaybackSpeed(speed);
         paintButtons();
     }
 
@@ -266,9 +265,9 @@ public class PlayerActivity extends Activity {
 
     private void enterPip() {
         int w = 16, h = 9;
-        if (player != null && player.getVideoWidth() > 0 && player.getVideoHeight() > 0) {
-            w = player.getVideoWidth();
-            h = player.getVideoHeight();
+        if (vw > 0 && vh > 0) {
+            w = vw;
+            h = vh;
             double r = (double) w / h;
             if (r > 2.39) { w = 239; h = 100; }
             if (r < 1 / 2.39) { w = 100; h = 239; }
@@ -282,12 +281,13 @@ public class PlayerActivity extends Activity {
     @Override
     protected void onUserLeaveHint() {
         super.onUserLeaveHint();
-        if (video.isPlaying()) enterPip();
+        if (player.isPlaying()) enterPip();
     }
 
     @Override
     public void onPictureInPictureModeChanged(boolean inPip, Configuration newConfig) {
         super.onPictureInPictureModeChanged(inPip, newConfig);
+        video.setUseController(!inPip);
         layoutVideo();
     }
 
@@ -295,6 +295,18 @@ public class PlayerActivity extends Activity {
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         layoutVideo();
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (!isInPictureInPictureMode()) player.pause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        player.release();
+        super.onDestroy();
     }
 
     @Override

@@ -139,7 +139,10 @@ public class DownloadsActivity extends Activity {
                 return Ui.size(it.total) + (host != null ? " · " + host : "") + " · "
                         + new SimpleDateFormat("HH:mm", Locale.US).format(new Date(it.finished));
             case Db.RUNNING:
-                if (it.segTotal > 0) return it.segDone + " de " + it.segTotal + " partes · " + (it.segDone * 100 / it.segTotal) + "%";
+                if (it.segTotal > 0) {
+                    int d = Math.min(it.segTotal, it.segDone + it.asegDone);
+                    return d + " de " + it.segTotal + " partes · " + (d * 100 / it.segTotal) + "%";
+                }
                 if (it.total > 0) return Ui.size(it.done) + " de " + Ui.size(it.total) + " · " + (it.done * 100 / it.total) + "%";
                 return Ui.size(it.done);
             case Db.PAUSED:
@@ -368,7 +371,7 @@ public class DownloadsActivity extends Activity {
             if (showBar) {
                 boolean known = it.segTotal > 0 || it.total > 0;
                 bar.setIndeterminate(!known && it.status == Db.RUNNING);
-                if (it.segTotal > 0) bar.setProgress(it.segDone * 1000 / it.segTotal);
+                if (it.segTotal > 0) bar.setProgress(Math.min(it.segTotal, it.segDone + it.asegDone) * 1000 / it.segTotal);
                 else if (it.total > 0) bar.setProgress((int) (it.done * 1000 / it.total));
                 else bar.setProgress(0);
             }

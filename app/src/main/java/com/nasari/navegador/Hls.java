@@ -86,7 +86,7 @@ public final class Hls {
     }
 
     public static class Variant {
-        public String url, resolution;
+        public String url, resolution, audioGroup;
         public long bandwidth;
         public int height;
 
@@ -106,6 +106,7 @@ public final class Hls {
             Variant v = new Variant();
             try { v.bandwidth = Long.parseLong(attr(lines[i], "BANDWIDTH").trim()); } catch (Exception ignored) {}
             v.resolution = attr(lines[i], "RESOLUTION");
+            v.audioGroup = attr(lines[i], "AUDIO");
             if (v.resolution != null && v.resolution.contains("x")) {
                 try { v.height = Integer.parseInt(v.resolution.substring(v.resolution.indexOf('x') + 1).trim()); } catch (Exception ignored) {}
             }
@@ -119,6 +120,48 @@ public final class Hls {
         }
         out.sort((a, b) -> Long.compare(b.bandwidth == 0 ? b.height : b.bandwidth, a.bandwidth == 0 ? a.height : a.bandwidth));
         return out;
+    }
+
+    /** Pista de audio que viene aparte del video (#EXT-X-MEDIA TYPE=AUDIO con URI). */
+    public static class AudioTrack {
+        public String group, name, lang, url;
+        public boolean isDefault;
+
+        public String label() {
+            String n = name != null && !name.isEmpty() ? name : (lang != null ? lang : "Audio");
+            return lang != null && name != null && !name.equalsIgnoreCase(lang) ? n + " (" + lang + ")" : n;
+        }
+    }
+
+    public static List<AudioTrack> audioTracks(String playlistUrl, String body) {
+        List<AudioTrack> out = new ArrayList<>();
+        for (String raw : body.split("\\r?\\n")) {
+            String l = raw.trim();
+            if (!l.startsWith("#EXT-X-MEDIA:") || !"AUDIO".equals(attr(l, "TYPE"))) continue;
+            String uri = attr(l, "URI");
+            if (uri == null) continue; // el audio va dentro del video
+            AudioTrack t = new AudioTrack();
+            t.group = attr(l, "GROUP-ID");
+            t.name = attr(l, "NAME");
+            t.lang = attr(l, "LANGUAGE");
+            t.isDefault = "YES".equals(attr(l, "DEFAULT"));
+            t.url = resolve(playlistUrl, uri);
+            out.add(t);
+        }
+        return out;
+    }
+
+    /** Pista de audio para una calidad: la predeterminada de su grupo, o la primera. */
+    public static String audioFor(List<AudioTrack> tracks, String group) {
+        if (tracks.isEmpty()) return null;
+        AudioTrack first = null;
+        for (AudioTrack t : tracks) {
+            if (group != null && !group.equals(t.group)) continue;
+            if (first == null) first = t;
+            if (t.isDefault) return t.url;
+        }
+        if (first != null) return first.url;
+        return group == null ? tracks.get(0).url : null;
     }
 
     public static class Segment {

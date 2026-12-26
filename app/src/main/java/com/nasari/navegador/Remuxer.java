@@ -14,6 +14,67 @@ import java.nio.ByteBuffer;
  */
 public final class Remuxer {
 
+    /** Une la imagen de un archivo con el sonido de otro en un solo MP4, sin volver a codificar. */
+    public static boolean merge(File video, File audio, File out) {
+        MediaExtractor ev = new MediaExtractor();
+        MediaExtractor ea = new MediaExtractor();
+        MediaMuxer mux = null;
+        boolean started = false;
+        try {
+            ev.setDataSource(video.getAbsolutePath());
+            ea.setDataSource(audio.getAbsolutePath());
+            int vt = -1, at = -1;
+            for (int i = 0; i < ev.getTrackCount(); i++) {
+                String m = ev.getTrackFormat(i).getString(MediaFormat.KEY_MIME);
+                if (m != null && m.startsWith("video/")) { vt = i; break; }
+            }
+            for (int i = 0; i < ea.getTrackCount(); i++) {
+                String m = ea.getTrackFormat(i).getString(MediaFormat.KEY_MIME);
+                if (m != null && m.startsWith("audio/")) { at = i; break; }
+            }
+            if (vt < 0 || at < 0) return false;
+            mux = new MediaMuxer(out.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            int mv = mux.addTrack(ev.getTrackFormat(vt));
+            int ma = mux.addTrack(ea.getTrackFormat(at));
+            ev.selectTrack(vt);
+            ea.selectTrack(at);
+            mux.start();
+            started = true;
+            long v0 = Math.max(0, ev.getSampleTime());
+            long a0 = Math.max(0, ea.getSampleTime());
+            ByteBuffer buf = ByteBuffer.allocate(4 * 1024 * 1024);
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            boolean vDone = false, aDone = false;
+            while (!vDone || !aDone) {
+                long vtm = vDone ? Long.MAX_VALUE : ev.getSampleTime();
+                long atm = aDone ? Long.MAX_VALUE : ea.getSampleTime();
+                if (!vDone && vtm < 0) { vDone = true; continue; }
+                if (!aDone && atm < 0) { aDone = true; continue; }
+                boolean useVideo = (vtm - v0) <= (atm - a0);
+                MediaExtractor ex = useVideo ? ev : ea;
+                int size = ex.readSampleData(buf, 0);
+                if (size < 0) {
+                    if (useVideo) vDone = true; else aDone = true;
+                    continue;
+                }
+                long base = useVideo ? v0 : a0;
+                info.set(0, size, Math.max(0, ex.getSampleTime() - base),
+                        (ex.getSampleFlags() & MediaExtractor.SAMPLE_FLAG_SYNC) != 0 ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0);
+                mux.writeSampleData(useVideo ? mv : ma, buf, info);
+                ex.advance();
+            }
+            started = false;
+            mux.stop();
+            return true;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            try { if (mux != null) { if (started) mux.stop(); mux.release(); } } catch (Exception ignored) {}
+            ev.release();
+            ea.release();
+        }
+    }
+
     /** @return true si salió bien. */
     public static boolean remux(File in, File out, boolean audioOnly) {
         MediaExtractor ex = new MediaExtractor();

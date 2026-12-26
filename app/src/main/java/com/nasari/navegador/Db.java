@@ -24,7 +24,7 @@ public class Db extends SQLiteOpenHelper {
     }
 
     private Db(Context ctx) {
-        super(ctx, "navegador.db", null, 1);
+        super(ctx, "navegador.db", null, 2);
     }
 
     @Override
@@ -33,21 +33,29 @@ public class Db extends SQLiteOpenHelper {
                 + "name TEXT, kind INTEGER, status INTEGER, done INTEGER DEFAULT 0, total INTEGER DEFAULT 0, "
                 + "seg_done INTEGER DEFAULT 0, seg_total INTEGER DEFAULT 0, out_uri TEXT, mime TEXT, "
                 + "created INTEGER, finished INTEGER DEFAULT 0, error TEXT, conv INTEGER DEFAULT 0, "
-                + "audio INTEGER DEFAULT 0, hidden INTEGER DEFAULT 0)");
+                + "audio INTEGER DEFAULT 0, hidden INTEGER DEFAULT 0, audio_url TEXT, aseg_done INTEGER DEFAULT 0, "
+                + "aseg_total INTEGER DEFAULT 0, a_done INTEGER DEFAULT 0)");
         db.execSQL("CREATE TABLE history (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT, title TEXT, time INTEGER)");
         db.execSQL("CREATE TABLE favorites (url TEXT PRIMARY KEY, title TEXT, time INTEGER)");
     }
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE downloads ADD COLUMN audio_url TEXT");
+            db.execSQL("ALTER TABLE downloads ADD COLUMN aseg_done INTEGER DEFAULT 0");
+            db.execSQL("ALTER TABLE downloads ADD COLUMN aseg_total INTEGER DEFAULT 0");
+            db.execSQL("ALTER TABLE downloads ADD COLUMN a_done INTEGER DEFAULT 0");
+        }
     }
 
     // ---------- Descargas ----------
 
     public static class Item {
         public long id;
-        public String url, page, ua, name, outUri, mime, error;
-        public int kind, status, segDone, segTotal;
+        public String url, page, ua, name, outUri, mime, error, audioUrl;
+        public int kind, status, segDone, segTotal, asegDone, asegTotal;
+        public long aDone;
         public long done, total, created, finished;
         public boolean convert, audio;
 
@@ -76,11 +84,20 @@ public class Db extends SQLiteOpenHelper {
         i.error = c.getString(c.getColumnIndexOrThrow("error"));
         i.convert = c.getInt(c.getColumnIndexOrThrow("conv")) != 0;
         i.audio = c.getInt(c.getColumnIndexOrThrow("audio")) != 0;
+        i.audioUrl = c.getString(c.getColumnIndexOrThrow("audio_url"));
+        i.asegDone = c.getInt(c.getColumnIndexOrThrow("aseg_done"));
+        i.asegTotal = c.getInt(c.getColumnIndexOrThrow("aseg_total"));
+        i.aDone = c.getLong(c.getColumnIndexOrThrow("a_done"));
         return i;
     }
 
-    public synchronized long add(String url, String page, String ua, String name, int kind, boolean convert, boolean audio) {
+    public long add(String url, String page, String ua, String name, int kind, boolean convert, boolean audio) {
+        return add(url, page, ua, name, kind, convert, audio, null);
+    }
+
+    public synchronized long add(String url, String page, String ua, String name, int kind, boolean convert, boolean audio, String audioUrl) {
         ContentValues v = new ContentValues();
+        v.put("audio_url", audioUrl);
         v.put("url", url);
         v.put("page", page);
         v.put("ua", ua);

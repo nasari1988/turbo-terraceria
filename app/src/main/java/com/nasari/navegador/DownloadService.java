@@ -209,7 +209,7 @@ public class DownloadService extends Service {
             stopRequest = 0;
             db.setStatus(it.id, Db.RUNNING, null);
             try {
-                File part;
+                File part, audioPart = null;
                 String ext, mime;
                 boolean ts;
                 if (it.kind == Db.KIND_HLS) {
@@ -217,7 +217,8 @@ public class DownloadService extends Service {
                     part = new File(r[0]);
                     ext = r[1];
                     mime = r[2];
-                    ts = ".ts".equals(ext);
+                    ts = ".ts".equals(ext) || ".aac".equals(ext) || ".mp3".equals(ext);
+                    if (r[3] != null) audioPart = new File(r[3]);
                 } else {
                     String[] r = runFile(it);
                     part = new File(r[0]);
@@ -225,7 +226,7 @@ public class DownloadService extends Service {
                     mime = r[2];
                     ts = ".ts".equals(ext);
                 }
-                finish(it, part, ext, mime, ts);
+                finish(it, part, ext, mime, ts, audioPart);
                 retries.remove(it.id);
             } catch (Stopped s) {
                 if (s.cancel) {
@@ -373,34 +374,79 @@ public class DownloadService extends Service {
 
     // ---------- HLS con reanudación por pedazo ----------
 
+    /**
+     * Baja una transmisión HLS. Si el audio viene en una lista aparte, también lo baja.
+     * Devuelve {archivo de video, extensión, tipo, archivo de audio aparte o null}.
+     */
     private String[] runHls(Db.Item it) throws Exception {
         Db db = Db.get(this);
         String url = it.url;
         String body = Hls.text(url, it.page, it.ua);
+        String audioUrl = it.audioUrl;
         java.util.List<Hls.Variant> vs = Hls.variants(url, body);
         if (!vs.isEmpty()) {
-            url = vs.get(0).url;
+            Hls.Variant v0 = vs.get(0);
+            if (audioUrl == null) audioUrl = Hls.audioFor(Hls.audioTracks(url, body), v0.audioGroup);
+            url = v0.url;
             body = Hls.text(url, it.page, it.ua);
             ContentValues v = new ContentValues();
             v.put("url", url);
+            v.put("audio_url", audioUrl);
             db.update(it.id, v);
         }
+
+        // Solo audio y el audio viene aparte: no hace falta bajar la imagen.
+        if (it.audio && audioUrl != null) {
+            Hls.Media ma = Hls.media(audioUrl, Hls.text(audioUrl, it.page, it.ua));
+            String aext = segExt(ma);
+            File apart = new File(Storage.partialDir(this), it.id + ".a" + aext);
+            downloadSegments(it, ma, apart, it.segDone, it.done, false, 0, ma.segments.size());
+            return new String[]{apart.getAbsolutePath(), aext, "audio/mp4", null};
+        }
+
         Hls.Media m = Hls.media(url, body);
+        Hls.Media ma = audioUrl != null ? Hls.media(audioUrl, Hls.text(audioUrl, it.page, it.ua)) : null;
+        int grand = m.segments.size() + (ma != null ? ma.segments.size() : 0);
         String ext = m.mapUrl != null ? ".mp4" : ".ts";
         File part = new File(Storage.partialDir(this), it.id + ext);
-        int start = it.segDone;
-        if (!part.exists() || start <= 0 || start > m.segments.size()) {
+        if (it.segDone < m.segments.size() || !part.exists()) {
+            downloadSegments(it, m, part, it.segDone, it.done, false, 0, grand);
+        }
+        File apart = null;
+        if (ma != null) {
+            apart = new File(Storage.partialDir(this), it.id + ".a" + segExt(ma));
+            downloadSegments(it, ma, apart, it.asegDone, it.aDone, true, m.segments.size(), grand);
+        }
+        return new String[]{part.getAbsolutePath(), ext, ".ts".equals(ext) ? "video/mp2t" : "video/mp4",
+                apart != null ? apart.getAbsolutePath() : null};
+    }
+
+    private static String segExt(Hls.Media m) {
+        if (m.mapUrl != null) return ".mp4";
+        String u = m.segments.get(0).url.toLowerCase(Locale.ROOT);
+        int q = u.indexOf('?');
+        if (q >= 0) u = u.substring(0, q);
+        if (u.endsWith(".aac")) return ".aac";
+        if (u.endsWith(".mp3")) return ".mp3";
+        return ".ts";
+    }
+
+    /** Baja los pedazos de una lista, se reanuda desde el último pedazo completo. */
+    private void downloadSegments(Db.Item it, Hls.Media m, File part, int start, long keepBytes,
+                                  boolean isAudio, int offset, int grand) throws Exception {
+        Db db = Db.get(this);
+        int total = m.segments.size();
+        if (!part.exists() || start <= 0 || start > total) {
             start = 0;
             try (FileOutputStream out = new FileOutputStream(part, false)) {
                 if (m.mapUrl != null) out.write(Hls.fetch(m.mapUrl, it.page, it.ua));
             }
         } else {
             try (RandomAccessFile raf = new RandomAccessFile(part, "rw")) {
-                if (it.done > 0 && raf.length() > it.done) raf.setLength(it.done);
+                if (keepBytes > 0 && raf.length() > keepBytes) raf.setLength(keepBytes);
             }
         }
         Map<String, byte[]> keys = new HashMap<>();
-        int total = m.segments.size();
         try (FileOutputStream out = new FileOutputStream(part, true)) {
             for (int i = start; i < total; i++) {
                 checkStop();
@@ -441,23 +487,54 @@ public class DownloadService extends Service {
                 out.write(data);
                 out.flush();
                 long done = part.length();
-                long estimate = done * total / (i + 1);
-                db.progress(it.id, done, estimate, i + 1, total);
-                showProgress(it, i + 1, total);
+                ContentValues v = new ContentValues();
+                if (isAudio) {
+                    v.put("aseg_done", i + 1);
+                    v.put("a_done", done);
+                } else {
+                    v.put("seg_done", i + 1);
+                    v.put("done", done);
+                    v.put("total", done * total / (i + 1));
+                }
+                v.put("seg_total", grand);
+                db.update(it.id, v);
+                showProgress(it, offset + i + 1, grand);
             }
         }
-        return new String[]{part.getAbsolutePath(), ext, ".ts".equals(ext) ? "video/mp2t" : "video/mp4"};
     }
 
     // ---------- Final: convertir y guardar en la carpeta ----------
 
-    private void finish(Db.Item it, File part, String ext, String mime, boolean ts) throws Exception {
+    private void finish(Db.Item it, File part, String ext, String mime, boolean ts, File audioPart) throws Exception {
         String base = Storage.safeName(it.name).replaceAll("(?i)\\.(mp4|m4v|webm|mkv|mov|3gp|flv|avi|ts|m4a|mp3|jpg|jpeg|png|webp|gif|avif)$", "");
         File toPublish = part;
         String name = base + ext;
         String outMime = mime;
         File tmp = null;
-        if (it.audio) {
+        if (audioPart != null && !it.audio) {
+            notifyFg(baseNotification("Uniendo imagen y sonido…", it.name, -1, 0, true));
+            tmp = new File(Storage.partialDir(this), it.id + ".merged.mp4");
+            if (Remuxer.merge(part, audioPart, tmp)) {
+                toPublish = tmp;
+                name = base + ".mp4";
+                outMime = "video/mp4";
+            } else {
+                // No se pudieron unir: guardar el sonido como archivo aparte para no perderlo.
+                File aout = new File(Storage.partialDir(this), it.id + ".solo_audio.m4a");
+                boolean ok = Remuxer.remux(audioPart, aout, true);
+                Storage.publish(this, ok ? aout : audioPart, base + " (audio)" + (ok ? ".m4a" : ".aac"), ok ? "audio/mp4" : "audio/aac");
+                aout.delete();
+                if (ts && it.convert) {
+                    File conv = new File(Storage.partialDir(this), it.id + ".conv.mp4");
+                    if (Remuxer.remux(part, conv, false)) {
+                        tmp = conv;
+                        toPublish = conv;
+                        name = base + ".mp4";
+                        outMime = "video/mp4";
+                    }
+                }
+            }
+        } else if (it.audio) {
             notifyFg(baseNotification("Separando el audio…", it.name, -1, 0, true));
             tmp = new File(Storage.partialDir(this), it.id + ".audio.m4a");
             if (Remuxer.remux(part, tmp, true)) {
@@ -486,6 +563,7 @@ public class DownloadService extends Service {
         Db.get(this).setStatus(it.id, Db.DONE, null);
         part.delete();
         if (tmp != null) tmp.delete();
+        if (audioPart != null) audioPart.delete();
         notifyDone(it.id, name, uri, outMime);
     }
 

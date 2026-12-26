@@ -1452,10 +1452,14 @@ public class MainActivity extends Activity {
     }
 
     private void enqueue(Tab t, String url, String name, boolean convert, boolean audio) {
+        enqueue(t, url, name, convert, audio, null);
+    }
+
+    private void enqueue(Tab t, String url, String name, boolean convert, boolean audio, String audioUrl) {
         String referer = t.videos.containsKey(url) ? t.videos.get(url) : t.pageUrl;
         boolean hls = url.toLowerCase(Locale.ROOT).contains(".m3u8");
         Db.get(this).add(url, referer, t.web.getSettings().getUserAgentString(), name,
-                hls ? Db.KIND_HLS : Db.KIND_FILE, convert, audio);
+                hls ? Db.KIND_HLS : Db.KIND_FILE, convert, audio, audioUrl);
         DownloadService.kick(this);
     }
 
@@ -1525,6 +1529,20 @@ public class MainActivity extends Activity {
         convert.setMinHeight(dp(44));
         if (hls) box.addView(convert);
 
+        // Idioma del audio: solo aparece si el audio viene aparte y hay más de una opción.
+        final TextView langTitle = new TextView(dc);
+        langTitle.setText("Idioma del audio");
+        langTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+        langTitle.setPadding(0, dp(10), 0, 0);
+        langTitle.setVisibility(View.GONE);
+        box.addView(langTitle);
+        final RadioGroup langGroup = new RadioGroup(dc);
+        langGroup.setVisibility(View.GONE);
+        box.addView(langGroup);
+        final List<Hls.AudioTrack> tracks = new ArrayList<>();
+        final Map<String, String> variantGroup = new java.util.HashMap<>();
+        final String[] bestGroup = {null};
+
         TextView nTitle = new TextView(dc);
         nTitle.setText("Nombre del archivo");
         nTitle.setTypeface(null, android.graphics.Typeface.BOLD);
@@ -1555,7 +1573,20 @@ public class MainActivity extends Activity {
                     String n = nameField.getText().toString().trim();
                     if (n.isEmpty()) n = suggestedName(t);
                     if (t.videos.containsKey(url) && !chosen.equals(url)) t.videos.put(chosen, t.videos.get(url));
-                    enqueue(t, chosen, n, hls && convert.isChecked(), audio);
+                    String audioUrl = null;
+                    if (!tracks.isEmpty()) {
+                        String group = variantGroup.containsKey(chosen) ? variantGroup.get(chosen) : bestGroup[0];
+                        View ls = langGroup.findViewById(langGroup.getCheckedRadioButtonId());
+                        String wanted = ls != null && ls.getTag() != null ? ls.getTag().toString() : null;
+                        if (wanted != null) {
+                            for (Hls.AudioTrack tr : tracks) {
+                                if (group != null && !group.equals(tr.group)) continue;
+                                if (wanted.equals(tr.label())) { audioUrl = tr.url; break; }
+                            }
+                        }
+                        if (audioUrl == null) audioUrl = Hls.audioFor(tracks, group);
+                    }
+                    enqueue(t, chosen, n, hls && convert.isChecked(), audio, audioUrl);
                     toast("Descargando. Puedes seguir navegando o cerrar la app.");
                 })
                 .setNeutralButton("Copiar enlace", (d, w) -> copy(url))
@@ -1567,18 +1598,44 @@ public class MainActivity extends Activity {
             final String ua = t.web.getSettings().getUserAgentString();
             new Thread(() -> {
                 List<Hls.Variant> vs = new ArrayList<>();
+                List<Hls.AudioTrack> ats = new ArrayList<>();
                 double secs = 0;
                 try {
                     String body = Hls.text(url, referer, ua);
                     vs = Hls.variants(url, body);
+                    ats = Hls.audioTracks(url, body);
                     if (vs.isEmpty()) secs = Hls.media(url, body).seconds;
                     else secs = Hls.media(vs.get(0).url, Hls.text(vs.get(0).url, referer, ua)).seconds;
                 } catch (Exception ignored) {
                 }
                 final List<Hls.Variant> fvs = vs;
+                final List<Hls.AudioTrack> fats = ats;
                 final double fsecs = secs;
                 runOnUiThread(() -> {
                     if (!dlg.isShowing()) return;
+                    tracks.addAll(fats);
+                    for (Hls.Variant v : fvs) variantGroup.put(v.url, v.audioGroup);
+                    if (!fvs.isEmpty()) bestGroup[0] = fvs.get(0).audioGroup;
+                    java.util.LinkedHashSet<String> langs = new java.util.LinkedHashSet<>();
+                    String def = null;
+                    for (Hls.AudioTrack tr : fats) {
+                        if (bestGroup[0] != null && !bestGroup[0].equals(tr.group)) continue;
+                        langs.add(tr.label());
+                        if (tr.isDefault && def == null) def = tr.label();
+                    }
+                    if (langs.size() > 1) {
+                        langTitle.setVisibility(View.VISIBLE);
+                        langGroup.setVisibility(View.VISIBLE);
+                        for (String lab : langs) {
+                            RadioButton rb = new RadioButton(langGroup.getContext());
+                            rb.setId(View.generateViewId());
+                            rb.setText(lab);
+                            rb.setTag(lab);
+                            rb.setMinHeight(dp(44));
+                            langGroup.addView(rb);
+                            if (lab.equals(def) || (def == null && langGroup.getChildCount() == 1)) langGroup.check(rb.getId());
+                        }
+                    }
                     String dur = fsecs > 0 ? String.format(Locale.US, " · %d:%02d", (int) fsecs / 60, (int) fsecs % 60) : "";
                     best.setText("La mejor disponible" + dur);
                     if (fvs.size() > 1) {
