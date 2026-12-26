@@ -439,7 +439,7 @@ public class DownloadService extends Service {
         if (!part.exists() || start <= 0 || start > total) {
             start = 0;
             try (FileOutputStream out = new FileOutputStream(part, false)) {
-                if (m.mapUrl != null) out.write(Hls.fetch(m.mapUrl, it.page, it.ua));
+                if (m.mapUrl != null) out.write(Hls.stripIndex(Hls.fetch(m.mapUrl, it.page, it.ua, m.mapStart, m.mapLen)));
             }
         } else {
             try (RandomAccessFile raf = new RandomAccessFile(part, "rw")) {
@@ -455,7 +455,7 @@ public class DownloadService extends Service {
                 Exception last = null;
                 for (int a = 0; a < 3 && data == null; a++) {
                     try {
-                        data = Hls.fetch(s.url, it.page, it.ua);
+                        data = Hls.fetch(s.url, it.page, it.ua, s.rangeStart, s.rangeLen);
                     } catch (Hls.HttpError e) {
                         if (e.code < 500) throw e;
                         last = e;
@@ -484,6 +484,7 @@ public class DownloadService extends Service {
                     cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"), new IvParameterSpec(iv));
                     data = cipher.doFinal(data);
                 }
+                if (m.mapUrl != null) data = Hls.stripIndex(data);
                 out.write(data);
                 out.flush();
                 long done = part.length();

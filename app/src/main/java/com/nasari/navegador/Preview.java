@@ -202,7 +202,7 @@ public final class Preview {
         // Miniatura: baja un solo pedazo de la calidad más baja.
         int idx = Math.min(m.segments.size() - 1, m.segments.size() > 3 ? 2 : 0);
         Hls.Segment s = m.segments.get(idx);
-        byte[] data = Hls.fetch(s.url, info.referer, ua);
+        byte[] data = Hls.fetch(s.url, info.referer, ua, s.rangeStart, s.rangeLen);
         if (s.keyUrl != null) {
             byte[] key = Hls.fetch(s.keyUrl, info.referer, ua);
             byte[] iv = s.iv;
@@ -217,7 +217,7 @@ public final class Preview {
         }
         File tmp = new File(ctx.getCacheDir(), "vista_" + Math.abs(info.url.hashCode()) + (m.mapUrl != null ? ".mp4" : ".ts"));
         try (FileOutputStream out = new FileOutputStream(tmp)) {
-            if (m.mapUrl != null) out.write(Hls.fetch(m.mapUrl, info.referer, ua));
+            if (m.mapUrl != null) out.write(Hls.fetch(m.mapUrl, info.referer, ua, m.mapStart, m.mapLen));
             out.write(data);
         }
         MediaMetadataRetriever r = new MediaMetadataRetriever();
