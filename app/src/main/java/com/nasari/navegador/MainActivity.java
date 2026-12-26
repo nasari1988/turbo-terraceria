@@ -998,10 +998,10 @@ public class MainActivity extends Activity {
         List<Runnable> acts = new ArrayList<>();
         if (img != null) {
             opts.add("Descargar imagen");
-            acts.add(() -> {
+            acts.add(() -> askFolder(() -> {
                 enqueueImage(t, img, suggestedName(t) + " imagen");
                 toast("Descargando imagen. Mírala en Descargas.");
-            });
+            }));
             opts.add("Abrir imagen en pestaña nueva");
             acts.add(() -> newTab(img, true));
         }
@@ -1043,8 +1043,94 @@ public class MainActivity extends Activity {
     }
 
     private void enqueueImage(Tab t, String url, String name) {
-        Db.get(this).add(url, t.pageUrl, t.web.getSettings().getUserAgentString(), name, Db.KIND_FILE, false, false);
+        long id = Db.get(this).add(url, t.pageUrl, t.web.getSettings().getUserAgentString(), name, Db.KIND_FILE, false, false);
+        if (folderForNext != null) Db.get(this).setFolder(id, folderForNext);
         DownloadService.kick(this);
+    }
+
+    // ---------- Elegir carpeta al descargar ----------
+
+    private String folderForNext;
+    private java.util.function.Consumer<String> treeCallback;
+    private boolean treeAlways;
+    private static final int REQ_TREE = 41;
+
+    /** Pregunta en qué carpeta guardar y luego ejecuta la descarga con esa carpeta. */
+    private void askFolder(Runnable action) {
+        if (!Prefs.bool(this, "preguntar_carpeta", true)) {
+            folderForNext = null;
+            action.run();
+            return;
+        }
+        final List<String[]> recents = Storage.recentFolders(this);
+        String currentTree = Prefs.get(this).getString(Prefs.FOLDER_TREE, null);
+        List<String> labels = new ArrayList<>();
+        labels.add("Descargas › " + Storage.DEFAULT_SUBFOLDER + (currentTree == null ? "  (actual)" : ""));
+        for (String[] r : recents) labels.add(r[1] + (r[0].equals(currentTree) ? "  (actual)" : ""));
+        labels.add("Elegir otra carpeta…");
+        Context dc = ui.dialogContext(this);
+        final CheckBox always = new CheckBox(dc);
+        always.setText("Usar siempre la que elija y no volver a preguntar");
+        LinearLayout box = new LinearLayout(dc);
+        box.setPadding(dp(20), dp(4), dp(20), 0);
+        box.addView(always);
+        final java.util.function.Consumer<String> run = folder -> {
+            if (always.isChecked()) {
+                Prefs.get(this).edit().putBoolean("preguntar_carpeta", false).apply();
+                if (Storage.MEDIASTORE.equals(folder)) {
+                    Prefs.get(this).edit().remove(Prefs.FOLDER_TREE).remove(Prefs.FOLDER_NAME).apply();
+                } else if (folder != null) {
+                    Prefs.get(this).edit().putString(Prefs.FOLDER_TREE, folder)
+                            .putString(Prefs.FOLDER_NAME, Storage.treeName(Uri.parse(folder))).apply();
+                }
+                toast("Listo. Puedes cambiarlo en Ajustes › Descargas.");
+            }
+            folderForNext = folder;
+            try {
+                action.run();
+            } finally {
+                folderForNext = null;
+            }
+        };
+        ui.dialog(this).setTitle("¿Dónde guardar?")
+                .setItems(labels.toArray(new String[0]), (d, w) -> {
+                    if (w == 0) run.accept(Storage.MEDIASTORE);
+                    else if (w <= recents.size()) run.accept(recents.get(w - 1)[0]);
+                    else {
+                        treeCallback = run;
+                        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                        try {
+                            startActivityForResult(i, REQ_TREE);
+                        } catch (Exception e) {
+                            toast("Tu teléfono no permite elegir carpeta");
+                            treeCallback = null;
+                        }
+                    }
+                })
+                .setView(box)
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_TREE) return;
+        java.util.function.Consumer<String> cb = treeCallback;
+        treeCallback = null;
+        if (cb == null || resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        Uri tree = data.getData();
+        try {
+            getContentResolver().takePersistableUriPermission(tree,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        } catch (Exception e) {
+            toast("No se pudo usar esa carpeta");
+            return;
+        }
+        Storage.addRecent(this, tree.toString(), Storage.treeName(tree));
+        cb.accept(tree.toString());
     }
 
     private void updateIfCurrent(Tab t) {
@@ -1570,16 +1656,19 @@ public class MainActivity extends Activity {
             refresh.run();
         });
         holder[0].getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            String base = suggestedName(t);
-            int n = 0;
-            for (Preview.ImageInfo i : visible) {
-                if (!i.selected) continue;
-                n++;
-                enqueueImage(t, i.url, base + " imagen " + n);
-                i.selected = false;
-            }
-            toast(n + " imagen(es) en camino. Míralas en Descargas.");
+            final List<Preview.ImageInfo> sel = new ArrayList<>();
+            for (Preview.ImageInfo i : visible) if (i.selected) sel.add(i);
             holder[0].dismiss();
+            askFolder(() -> {
+                String base = suggestedName(t);
+                int n = 0;
+                for (Preview.ImageInfo i : sel) {
+                    n++;
+                    enqueueImage(t, i.url, base + " imagen " + n);
+                    i.selected = false;
+                }
+                toast(n + " imagen(es) en camino. Míralas en Descargas.");
+            });
         });
         imagesRefresh = refresh;
         refresh.run();
@@ -1611,10 +1700,10 @@ public class MainActivity extends Activity {
         Preview.loadFull(info, t.web.getSettings().getUserAgentString(), img);
         String meta = (info.width > 0 ? info.width + " × " + info.height : "") + (info.bytes > 0 ? " · " + Ui.size(info.bytes) : "");
         ui.dialog(this).setTitle(meta.isEmpty() ? "Imagen" : meta).setView(img)
-                .setPositiveButton("Descargar", (d, w) -> {
+                .setPositiveButton("Descargar", (d, w) -> askFolder(() -> {
                     enqueueImage(t, info.url, suggestedName(t) + " imagen");
                     toast("Descargando imagen. Mírala en Descargas.");
-                })
+                }))
                 .setNegativeButton("Cerrar", null).show();
     }
 
@@ -1632,7 +1721,7 @@ public class MainActivity extends Activity {
             + "var r=a.getBoundingClientRect();if(r.width<70||r.height<40)return;"
             + "var ti=(a.getAttribute('title')||(img&&img.getAttribute('alt'))||a.innerText||'').trim().replace(/\\s+/g,' ').slice(0,120);"
             + "seen[h]=1;out.push([h,new URL(th,location.href).href,ti]);}catch(e){}});"
-            + "return JSON.stringify(out.slice(0,200));})()";
+            + "return JSON.stringify(out);})()";
 
     private static class PageTile {
         String url, title;
@@ -1746,7 +1835,8 @@ public class MainActivity extends Activity {
             List<PageTile> chosen = new ArrayList<>();
             for (PageTile pt : tiles) if (pt.selected) chosen.add(pt);
             holder[0].dismiss();
-            startCrawl(t, chosen, maxH);
+            final int fmax = maxH;
+            askFolder(() -> startCrawl(t, chosen, fmax, folderForNext));
         });
         t.web.evaluateJavascript(TILES_JS, value -> {
             try {
@@ -1779,7 +1869,7 @@ public class MainActivity extends Activity {
             + "var b=document.querySelector('.vjs-big-play-button,.jw-icon-display,.plyr__control--overlaid,.ytp-large-play-button,[aria-label*=\"Play\"],[aria-label*=\"Reproducir\"],button[class*=play],div[class*=play-button]');"
             + "if(b)b.click();}catch(e){}})();";
 
-    private void startCrawl(final Tab src, final List<PageTile> pages, final int maxH) {
+    private void startCrawl(final Tab src, final List<PageTile> pages, final int maxH, final String folder) {
         if (pages.isEmpty()) return;
         crawlCancel = false;
         if (crawlWeb == null) {
@@ -1853,8 +1943,9 @@ public class MainActivity extends Activity {
                     : (title != null && !title.startsWith("http") ? title : "video " + (idx[0] + 1)));
             if (pick != null) {
                 boolean hls = pick.toLowerCase(Locale.ROOT).contains(".m3u8");
-                Db.get(this).add(pick, pt.url, crawlWeb.getSettings().getUserAgentString(), name,
+                long nid = Db.get(this).add(pick, pt.url, crawlWeb.getSettings().getUserAgentString(), name,
                         hls ? Db.KIND_HLS : Db.KIND_FILE, Prefs.bool(this, Prefs.CONVERT_MP4, true), false, null, null, maxH);
+                if (folder != null) Db.get(this).setFolder(nid, folder);
                 DownloadService.kick(this);
                 ok[0]++;
             } else {
@@ -2016,7 +2107,7 @@ public class MainActivity extends Activity {
         }
         ui.dialog(this).setTitle("Elige cuáles descargar")
                 .setMultiChoiceItems(items, checked, (d, w, on) -> checked[w] = on)
-                .setPositiveButton("Descargar", (d, w) -> {
+                .setPositiveButton("Descargar", (d, w) -> askFolder(() -> {
                     String base = suggestedName(t);
                     boolean convert = Prefs.bool(this, Prefs.CONVERT_MP4, true);
                     int n = 0;
@@ -2028,7 +2119,7 @@ public class MainActivity extends Activity {
                         enqueue(t, u, base + " " + n, convert, false);
                     }
                     toast(n + " descarga(s) en camino. Míralas en Descargas.");
-                })
+                }))
                 .setNegativeButton("Cancelar", null).show();
     }
 
@@ -2043,8 +2134,9 @@ public class MainActivity extends Activity {
     private void enqueue(Tab t, String url, String name, boolean convert, boolean audio, String audioUrl, String subUrl) {
         String referer = t.videos.containsKey(url) ? t.videos.get(url) : t.pageUrl;
         boolean hls = url.toLowerCase(Locale.ROOT).contains(".m3u8");
-        Db.get(this).add(url, referer, t.web.getSettings().getUserAgentString(), name,
+        long id = Db.get(this).add(url, referer, t.web.getSettings().getUserAgentString(), name,
                 hls ? Db.KIND_HLS : Db.KIND_FILE, convert, audio, audioUrl, subUrl, 0);
+        if (folderForNext != null) Db.get(this).setFolder(id, folderForNext);
         DownloadService.kick(this);
     }
 
@@ -2201,8 +2293,12 @@ public class MainActivity extends Activity {
                         View ss = subGroup.findViewById(subGroup.getCheckedRadioButtonId());
                         if (ss != null && ss.getTag() != null) subUrl = ss.getTag().toString();
                     }
-                    enqueue(t, chosen, n, hls && convert.isChecked(), audio, audioUrl, subUrl);
-                    toast("Descargando. Puedes seguir navegando o cerrar la app.");
+                    final String fChosen = chosen, fName = n, fAudioUrl = audioUrl, fSubUrl = subUrl;
+                    final boolean fAudio = audio, fConvert = hls && convert.isChecked();
+                    askFolder(() -> {
+                        enqueue(t, fChosen, fName, fConvert, fAudio, fAudioUrl, fSubUrl);
+                        toast("Descargando. Puedes seguir navegando o cerrar la app.");
+                    });
                 })
                 .setNeutralButton("Copiar enlace", (d, w) -> copy(url))
                 .setNegativeButton("Cancelar", null)
@@ -2504,8 +2600,10 @@ public class MainActivity extends Activity {
         if (MEDIA.matcher(lower).find() || IMAGE.matcher(lower).find()) {
             Tab t = current != null ? current : newTab(null, true);
             if (IMAGE.matcher(lower).find()) {
-                enqueueImage(t, url, suggestedName(t) + " imagen");
-                toast("Descargando imagen. Mírala en Descargas.");
+                askFolder(() -> {
+                    enqueueImage(t, url, suggestedName(t) + " imagen");
+                    toast("Descargando imagen. Mírala en Descargas.");
+                });
             } else {
                 downloadSheet(t, url, null);
             }

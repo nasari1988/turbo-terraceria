@@ -24,7 +24,7 @@ public class Db extends SQLiteOpenHelper {
     }
 
     private Db(Context ctx) {
-        super(ctx, "navegador.db", null, 3);
+        super(ctx, "navegador.db", null, 4);
     }
 
     @Override
@@ -34,7 +34,7 @@ public class Db extends SQLiteOpenHelper {
                 + "seg_done INTEGER DEFAULT 0, seg_total INTEGER DEFAULT 0, out_uri TEXT, mime TEXT, "
                 + "created INTEGER, finished INTEGER DEFAULT 0, error TEXT, conv INTEGER DEFAULT 0, "
                 + "audio INTEGER DEFAULT 0, hidden INTEGER DEFAULT 0, audio_url TEXT, aseg_done INTEGER DEFAULT 0, "
-                + "aseg_total INTEGER DEFAULT 0, a_done INTEGER DEFAULT 0, sub_url TEXT, max_height INTEGER DEFAULT 0, album TEXT)");
+                + "aseg_total INTEGER DEFAULT 0, a_done INTEGER DEFAULT 0, sub_url TEXT, max_height INTEGER DEFAULT 0, album TEXT, folder TEXT)");
         db.execSQL("CREATE TABLE history (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT, title TEXT, time INTEGER)");
         db.execSQL("CREATE TABLE favorites (url TEXT PRIMARY KEY, title TEXT, time INTEGER)");
     }
@@ -52,13 +52,16 @@ public class Db extends SQLiteOpenHelper {
             db.execSQL("ALTER TABLE downloads ADD COLUMN max_height INTEGER DEFAULT 0");
             db.execSQL("ALTER TABLE downloads ADD COLUMN album TEXT");
         }
+        if (oldVersion < 4) {
+            db.execSQL("ALTER TABLE downloads ADD COLUMN folder TEXT");
+        }
     }
 
     // ---------- Descargas ----------
 
     public static class Item {
         public long id;
-        public String url, page, ua, name, outUri, mime, error, audioUrl, subUrl, album;
+        public String url, page, ua, name, outUri, mime, error, audioUrl, subUrl, album, folder;
         public int maxHeight;
         public int kind, status, segDone, segTotal, asegDone, asegTotal;
         public long aDone;
@@ -97,6 +100,7 @@ public class Db extends SQLiteOpenHelper {
         i.subUrl = c.getString(c.getColumnIndexOrThrow("sub_url"));
         i.maxHeight = c.getInt(c.getColumnIndexOrThrow("max_height"));
         i.album = c.getString(c.getColumnIndexOrThrow("album"));
+        i.folder = c.getString(c.getColumnIndexOrThrow("folder"));
         return i;
     }
 
@@ -197,6 +201,12 @@ public class Db extends SQLiteOpenHelper {
             while (c.moveToNext()) out.add(c.getString(0));
         }
         return out;
+    }
+
+    public void setFolder(long id, String folder) {
+        ContentValues v = new ContentValues();
+        v.put("folder", folder);
+        update(id, v);
     }
 
     public void setAlbum(long id, String album) {

@@ -613,7 +613,7 @@ public class DownloadService extends Service {
                 File aout = new File(Storage.partialDir(this), it.id + ".solo_audio.m4a");
                 boolean ok = Remuxer.remux(audioPart, aout, true) && valid(aout, false, true);
                 String an = base + " (audio)" + (ok ? ".m4a" : ".aac");
-                Storage.publish(this, ok ? aout : audioPart, an, ok ? "audio/mp4" : "audio/aac");
+                Storage.publish(this, ok ? aout : audioPart, an, ok ? "audio/mp4" : "audio/aac", it.folder);
                 aout.delete();
                 note.append("\nNo se pudieron unir. El sonido se guardó aparte como \"").append(an).append("\".");
                 if (ts && it.convert) {
@@ -656,12 +656,12 @@ public class DownloadService extends Service {
         }
         if (src != null && !src.ok()) note.append("\nAviso: el archivo descargado no parece un video válido.");
         notifyFg(baseNotification("Guardando…", name, -1, 0, true));
-        Uri uri = Storage.publish(this, toPublish, name, outMime);
+        Uri uri = Storage.publish(this, toPublish, name, outMime, it.folder);
         if (it.subUrl != null && !it.audio) {
             try {
                 File sub = new File(Storage.partialDir(this), it.id + ".vtt");
                 saveSubtitles(it, sub);
-                Storage.publish(this, sub, base + ".vtt", "text/vtt");
+                Storage.publish(this, sub, base + ".vtt", "text/vtt", it.folder);
                 sub.delete();
                 note.append("\nSubtítulos guardados como \"").append(base).append(".vtt\".");
             } catch (Exception e) {

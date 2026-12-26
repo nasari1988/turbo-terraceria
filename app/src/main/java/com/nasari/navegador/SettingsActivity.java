@@ -74,6 +74,7 @@ public class SettingsActivity extends Activity {
                 render();
             }));
         }
+        dl.addView(switchRow("Preguntar la carpeta al descargar", "Muestra una ventana para elegir dónde guardar cada vez", "preguntar_carpeta", true));
         dl.addView(switchRow("Descargar solo con Wi‑Fi", "Con datos móviles las descargas esperan en pausa", Prefs.WIFI_ONLY, false));
         dl.addView(switchRow("Convertir a MP4", "Para que se abran en cualquier galería", Prefs.CONVERT_MP4, true));
         content.addView(dl);
@@ -265,14 +266,8 @@ public class SettingsActivity extends Activity {
             Toast.makeText(this, "No se pudo usar esa carpeta", Toast.LENGTH_LONG).show();
             return;
         }
-        String id = DocumentsContract.getTreeDocumentId(tree);
-        String name = id;
-        int colon = id.indexOf(':');
-        if (colon >= 0) {
-            String vol = id.substring(0, colon);
-            String path = id.substring(colon + 1);
-            name = ("primary".equals(vol) ? "Almacenamiento interno" : "Tarjeta SD") + (path.isEmpty() ? "" : " › " + path.replace("/", " › "));
-        }
+        String name = Storage.treeName(tree);
+        Storage.addRecent(this, tree.toString(), name);
         prefs.edit().putString(Prefs.FOLDER_TREE, tree.toString()).putString(Prefs.FOLDER_NAME, name).apply();
         render();
     }

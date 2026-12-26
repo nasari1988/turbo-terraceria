@@ -17,6 +17,59 @@ import java.io.OutputStream;
 public final class Storage {
 
     public static final String DEFAULT_SUBFOLDER = "NavNas";
+    /** Carpeta elegida "Descargas › NavNas" (sin importar lo que diga Ajustes). */
+    public static final String MEDIASTORE = "mediastore";
+
+    /** Nombre legible de una carpeta elegida con el selector de Android. */
+    public static String treeName(Uri tree) {
+        try {
+            String id = DocumentsContract.getTreeDocumentId(tree);
+            int colon = id.indexOf(':');
+            if (colon < 0) return id;
+            String vol = id.substring(0, colon);
+            String path = id.substring(colon + 1);
+            return ("primary".equals(vol) ? "Almacenamiento interno" : "Tarjeta SD") + (path.isEmpty() ? "" : " › " + path.replace("/", " › "));
+        } catch (Exception e) {
+            return "Carpeta elegida";
+        }
+    }
+
+    /** Carpetas usadas antes, más recientes primero: {uri, nombre}. */
+    public static java.util.List<String[]> recentFolders(Context ctx) {
+        java.util.List<String[]> out = new java.util.ArrayList<>();
+        try {
+            org.json.JSONArray a = new org.json.JSONArray(Prefs.get(ctx).getString("carpetas_recientes", "[]"));
+            java.util.Set<String> granted = new java.util.HashSet<>();
+            for (android.content.UriPermission p : ctx.getContentResolver().getPersistedUriPermissions())
+                if (p.isWritePermission()) granted.add(p.getUri().toString());
+            for (int i = 0; i < a.length(); i++) {
+                org.json.JSONArray e = a.getJSONArray(i);
+                if (granted.contains(e.getString(0))) out.add(new String[]{e.getString(0), e.getString(1)});
+            }
+        } catch (Exception ignored) {
+        }
+        String cur = Prefs.get(ctx).getString(Prefs.FOLDER_TREE, null);
+        if (cur != null) {
+            boolean has = false;
+            for (String[] r : out) if (r[0].equals(cur)) has = true;
+            if (!has) out.add(0, new String[]{cur, Prefs.get(ctx).getString(Prefs.FOLDER_NAME, treeName(Uri.parse(cur)))});
+        }
+        return out;
+    }
+
+    public static void addRecent(Context ctx, String uri, String name) {
+        try {
+            org.json.JSONArray old = new org.json.JSONArray(Prefs.get(ctx).getString("carpetas_recientes", "[]"));
+            org.json.JSONArray a = new org.json.JSONArray();
+            a.put(new org.json.JSONArray().put(uri).put(name));
+            for (int i = 0; i < old.length() && a.length() < 6; i++) {
+                org.json.JSONArray e = old.getJSONArray(i);
+                if (!e.getString(0).equals(uri)) a.put(e);
+            }
+            Prefs.get(ctx).edit().putString("carpetas_recientes", a.toString()).apply();
+        } catch (Exception ignored) {
+        }
+    }
 
     public static String folderLabel(Context ctx) {
         String name = Prefs.get(ctx).getString(Prefs.FOLDER_NAME, null);
@@ -27,8 +80,14 @@ public final class Storage {
 
     /** Copia el archivo terminado a su carpeta final y devuelve su Uri. */
     public static Uri publish(Context ctx, File src, String displayName, String mime) throws Exception {
+        return publish(ctx, src, displayName, mime, null);
+    }
+
+    /** folder: null = la de Ajustes; MEDIASTORE = Descargas › NavNas; otra = carpeta elegida. */
+    public static Uri publish(Context ctx, File src, String displayName, String mime, String folder) throws Exception {
         ContentResolver r = ctx.getContentResolver();
-        String tree = Prefs.get(ctx).getString(Prefs.FOLDER_TREE, null);
+        String tree = folder == null ? Prefs.get(ctx).getString(Prefs.FOLDER_TREE, null)
+                : (MEDIASTORE.equals(folder) ? null : folder);
         Uri dest = null;
         if (tree != null) {
             try {
