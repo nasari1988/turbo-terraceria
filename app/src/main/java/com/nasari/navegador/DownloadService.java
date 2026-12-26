@@ -246,6 +246,18 @@ public class DownloadService extends Service {
             }
             cur.set(it.id);
             stops.remove(it.id);
+            if (it.kind == Db.KIND_PAGE) {
+                try {
+                    resolvePage(it);
+                } catch (Exception e) {
+                    db.setStatus(it.id, Db.NEEDS_BROWSER, "Se revisará con la página abierta en NavNas");
+                } finally {
+                    cur.remove();
+                    busy.remove(it.id);
+                    updateSummary();
+                }
+                continue;
+            }
             db.setStatus(it.id, Db.RUNNING, null);
             updateSummary();
             try {
@@ -329,6 +341,66 @@ public class DownloadService extends Service {
         File[] files = d.listFiles();
         if (files == null) return;
         for (File f : files) if (f.getName().startsWith(id + ".")) f.delete();
+    }
+
+    // ---------- Descarga masiva: encontrar el video dentro de una página ----------
+
+    private static final java.util.regex.Pattern ABS_MEDIA = java.util.regex.Pattern.compile(
+            "https?://[^\\s\"'<>]+?\\.(?:m3u8|mp4|webm|m4v|mov)(?:\\?[^\\s\"'<>]*)?", java.util.regex.Pattern.CASE_INSENSITIVE);
+    private static final java.util.regex.Pattern REL_MEDIA = java.util.regex.Pattern.compile(
+            "(?:src|file|source|url|hls|video)\"?\\s*[:=]\\s*[\"']([^\"'\\s<>]+?\\.(?:m3u8|mp4|webm|m4v)(?:\\?[^\"'\\s<>]*)?)[\"']", java.util.regex.Pattern.CASE_INSENSITIVE);
+    private static final java.util.regex.Pattern IFRAME = java.util.regex.Pattern.compile(
+            "<iframe[^>]+src=[\"']([^\"']+)[\"']", java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    private static java.util.List<String> findMedia(String html, String base) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        String h = html.replace("\\/", "/").replace("\\u002F", "/").replace("\\u002f", "/").replace("&amp;", "&");
+        java.util.regex.Matcher m = ABS_MEDIA.matcher(h);
+        while (m.find()) if (!out.contains(m.group())) out.add(m.group());
+        m = REL_MEDIA.matcher(h);
+        while (m.find()) {
+            String u = Hls.resolve(base, m.group(1));
+            if (u != null && u.startsWith("http") && !out.contains(u)) out.add(u);
+        }
+        java.util.List<String> clean = new java.util.ArrayList<>();
+        for (String u : out) if (!AdBlocker.isAd(u, 1)) clean.add(u);
+        return clean;
+    }
+
+    private static String bestMedia(java.util.List<String> c) {
+        String weak = "(?i).*(preview|thumb|sprite|trailer|teaser|poster|sample).*";
+        for (String u : c) { String l = u.toLowerCase(Locale.ROOT); if (l.contains(".m3u8") && l.contains("master")) return u; }
+        for (String u : c) if (u.toLowerCase(Locale.ROOT).contains(".m3u8") && !u.matches(weak)) return u;
+        for (String u : c) if (u.toLowerCase(Locale.ROOT).contains(".m3u8")) return u;
+        for (String u : c) if (!u.matches(weak)) return u;
+        return c.isEmpty() ? null : c.get(0);
+    }
+
+    /** Lee la página (y hasta 3 de sus marcos) buscando el enlace del video; si no está, la deja para el navegador. */
+    private void resolvePage(Db.Item it) throws Exception {
+        Db db = Db.get(this);
+        db.setStatus(it.id, Db.RUNNING, "Buscando el video en la página…");
+        String html = Hls.text(it.url, it.url, it.ua);
+        java.util.List<String> found = findMedia(html, it.url);
+        if (found.isEmpty()) {
+            java.util.regex.Matcher m = IFRAME.matcher(html);
+            int n = 0;
+            while (m.find() && n < 3 && found.isEmpty()) {
+                String src = Hls.resolve(it.url, m.group(1).replace("&amp;", "&"));
+                if (src == null || !src.startsWith("http") || AdBlocker.isAd(src, 1)) continue;
+                n++;
+                try {
+                    found = findMedia(Hls.text(src, it.url, it.ua), src);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        String pick = bestMedia(found);
+        if (pick == null) {
+            db.setStatus(it.id, Db.NEEDS_BROWSER, "Se revisará con la página abierta en NavNas");
+            return;
+        }
+        db.resolved(it.id, pick, pick.toLowerCase(Locale.ROOT).contains(".m3u8") ? Db.KIND_HLS : Db.KIND_FILE);
     }
 
     // ---------- Archivo directo (mp4, webm…) con reanudación por rangos ----------

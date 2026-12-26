@@ -134,7 +134,11 @@ public class DownloadsActivity extends Activity {
 
     private String status(Db.Item it) {
         String host = it.page != null ? AdBlocker.host(it.page) : AdBlocker.host(it.url);
+        if (it.kind == Db.KIND_PAGE && it.active())
+            return it.error != null ? it.error : "En cola · buscará el video en la página";
         switch (it.status) {
+            case Db.NEEDS_BROWSER:
+                return "Esta página esconde el video: se revisará cuando abras NavNas";
             case Db.DONE:
                 return Ui.size(it.total) + (host != null ? " · " + host : "") + " · "
                         + new SimpleDateFormat("HH:mm", Locale.US).format(new Date(it.finished));

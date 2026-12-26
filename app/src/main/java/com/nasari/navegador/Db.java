@@ -12,9 +12,10 @@ import java.util.List;
 /** Base de datos local: descargas, historial y favoritos. */
 public class Db extends SQLiteOpenHelper {
 
-    public static final int QUEUED = 0, RUNNING = 1, PAUSED = 2, WAITING_WIFI = 3, DONE = 4, FAILED = 5, RETRYING = 6;
+    public static final int QUEUED = 0, RUNNING = 1, PAUSED = 2, WAITING_WIFI = 3, DONE = 4, FAILED = 5, RETRYING = 6, NEEDS_BROWSER = 7;
 
-    public static final int KIND_FILE = 0, KIND_HLS = 1;
+    /** KIND_PAGE: una página de video de la descarga masiva; primero hay que encontrar el video dentro. */
+    public static final int KIND_FILE = 0, KIND_HLS = 1, KIND_PAGE = 2;
 
     private static Db instance;
 
@@ -192,6 +193,26 @@ public class Db extends SQLiteOpenHelper {
         v.put("created", now);
         v.put("finished", now);
         return getWritableDatabase().insert("downloads", null, v);
+    }
+
+    /** Páginas que hay que revisar con el navegador abierto. */
+    public synchronized List<Item> needsBrowser() {
+        List<Item> out = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().query("downloads", null, "status=" + NEEDS_BROWSER + " AND hidden=0",
+                null, null, null, "created ASC")) {
+            while (c.moveToNext()) out.add(read(c));
+        }
+        return out;
+    }
+
+    /** Convierte una página ya revisada en la descarga del video que se encontró. */
+    public void resolved(long id, String mediaUrl, int kind) {
+        ContentValues v = new ContentValues();
+        v.put("url", mediaUrl);
+        v.put("kind", kind);
+        v.put("status", QUEUED);
+        v.putNull("error");
+        update(id, v);
     }
 
     /** Álbumes usados en la biblioteca. */

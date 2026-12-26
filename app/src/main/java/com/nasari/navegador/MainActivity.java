@@ -156,11 +156,15 @@ public class MainActivity extends Activity {
         }
         loadSettings();
         updateChrome();
+        crawlHandler.removeCallbacks(crawlWatch);
+        crawlHandler.postDelayed(crawlWatch, 3000);
     }
 
     @Override
     protected void onStop() {
         super.onStop();
+        crawlHandler.removeCallbacks(crawlWatch);
+        if (crawling) crawlCancel = true;
         saveTabs();
         CookieManager.getInstance().flush();
     }
@@ -1836,7 +1840,7 @@ public class MainActivity extends Activity {
             for (PageTile pt : tiles) if (pt.selected) chosen.add(pt);
             holder[0].dismiss();
             final int fmax = maxH;
-            askFolder(() -> startCrawl(t, chosen, fmax, folderForNext));
+            askFolder(() -> enqueuePages(t, chosen, fmax));
         });
         t.web.evaluateJavascript(TILES_JS, value -> {
             try {
@@ -1869,9 +1873,44 @@ public class MainActivity extends Activity {
             + "var b=document.querySelector('.vjs-big-play-button,.jw-icon-display,.plyr__control--overlaid,.ytp-large-play-button,[aria-label*=\"Play\"],[aria-label*=\"Reproducir\"],button[class*=play],div[class*=play-button]');"
             + "if(b)b.click();}catch(e){}})();";
 
-    private void startCrawl(final Tab src, final List<PageTile> pages, final int maxH, final String folder) {
-        if (pages.isEmpty()) return;
+    /** Manda cada página a Descargas; el servicio busca el video aunque la pantalla esté apagada. */
+    private void enqueuePages(Tab t, List<PageTile> pages, int maxH) {
+        String ua = t.web.getSettings().getUserAgentString();
+        boolean convert = Prefs.bool(this, Prefs.CONVERT_MP4, true);
+        int n = 0;
+        for (PageTile pt : pages) {
+            n++;
+            String name = Storage.safeName(pt.title != null && !pt.title.isEmpty() ? pt.title : "video " + n);
+            long id = Db.get(this).add(pt.url, pt.url, ua, name, Db.KIND_PAGE, convert, false, null, null, maxH);
+            if (folderForNext != null) Db.get(this).setFolder(id, folderForNext);
+        }
+        DownloadService.kick(this);
+        ui.dialog(this).setTitle("Descarga masiva")
+                .setMessage(n + " páginas enviadas a Descargas.\n\nNavNas busca el video de cada una y lo descarga, aunque apagues la pantalla. "
+                        + "Si alguna página esconde el video, se revisará con la app abierta.")
+                .setPositiveButton("Ver descargas", (d, w) -> startActivity(new Intent(this, DownloadsActivity.class)))
+                .setNegativeButton("Seguir navegando", null).show();
+    }
+
+    private boolean crawling, crawlStoppedByUser;
+    private final android.os.Handler crawlHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable crawlWatch = new Runnable() {
+        @Override
+        public void run() {
+            if (!crawling && !crawlStoppedByUser) {
+                List<Db.Item> pend = Db.get(MainActivity.this).needsBrowser();
+                if (!pend.isEmpty()) browserCheck(pend);
+            }
+            crawlHandler.postDelayed(this, 15000);
+        }
+    };
+
+    /** Revisa con un navegador oculto las páginas donde el video solo aparece al reproducir. */
+    private void browserCheck(final List<Db.Item> pages) {
+        if (pages.isEmpty() || crawling) return;
+        crawling = true;
         crawlCancel = false;
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (crawlWeb == null) {
             crawlWeb = new WebView(this);
             WebSettings s = crawlWeb.getSettings();
@@ -1879,7 +1918,6 @@ public class MainActivity extends Activity {
             s.setDomStorageEnabled(true);
             s.setMediaPlaybackRequiresUserGesture(false);
             s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
-            s.setUserAgentString(src.web.getSettings().getUserAgentString());
             CookieManager.getInstance().setAcceptThirdPartyCookies(crawlWeb, true);
             if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                 try {
@@ -1891,12 +1929,12 @@ public class MainActivity extends Activity {
             crawlWeb.setAlpha(0.01f);
             ((FrameLayout) mainLayout.getParent()).addView(crawlWeb, 0, lp);
         }
+        if (pages.get(0).ua != null) crawlWeb.getSettings().setUserAgentString(pages.get(0).ua);
         showCrawlBar();
         final int[] idx = {0};
         final int[] ok = {0};
-        final List<String> missing = new ArrayList<>();
         final List<String> found = Collections.synchronizedList(new ArrayList<>());
-        final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+        final android.os.Handler h = crawlHandler;
         final Runnable[] next = new Runnable[1];
         final Runnable[] finishOne = new Runnable[1];
         final long[] firstHit = {0};
@@ -1931,25 +1969,19 @@ public class MainActivity extends Activity {
 
         finishOne[0] = () -> {
             if (idx[0] >= pages.size()) return;
-            PageTile pt = pages.get(idx[0]);
+            Db.Item it = pages.get(idx[0]);
             String pick = null;
             synchronized (found) {
                 for (String u : found) if (u.toLowerCase(Locale.ROOT).contains("master") && u.toLowerCase(Locale.ROOT).contains(".m3u8")) { pick = u; break; }
                 if (pick == null) for (String u : found) if (u.toLowerCase(Locale.ROOT).contains(".m3u8")) { pick = u; break; }
                 if (pick == null) for (String u : found) { pick = u; break; }
             }
-            String title = crawlWeb.getTitle();
-            String name = Storage.safeName(pt.title != null && !pt.title.isEmpty() ? pt.title
-                    : (title != null && !title.startsWith("http") ? title : "video " + (idx[0] + 1)));
             if (pick != null) {
-                boolean hls = pick.toLowerCase(Locale.ROOT).contains(".m3u8");
-                long nid = Db.get(this).add(pick, pt.url, crawlWeb.getSettings().getUserAgentString(), name,
-                        hls ? Db.KIND_HLS : Db.KIND_FILE, Prefs.bool(this, Prefs.CONVERT_MP4, true), false, null, null, maxH);
-                if (folder != null) Db.get(this).setFolder(nid, folder);
+                Db.get(this).resolved(it.id, pick, pick.toLowerCase(Locale.ROOT).contains(".m3u8") ? Db.KIND_HLS : Db.KIND_FILE);
                 DownloadService.kick(this);
                 ok[0]++;
-            } else {
-                missing.add(name);
+            } else if (!crawlCancel) {
+                Db.get(this).setStatus(it.id, Db.FAILED, "No encontré el video en esta página. Ábrela y descárgalo desde Medios.");
             }
             idx[0]++;
             h.post(next[0]);
@@ -1960,18 +1992,16 @@ public class MainActivity extends Activity {
                 crawlWeb.stopLoading();
                 crawlWeb.loadUrl("about:blank");
                 hideCrawlBar();
-                String msg = ok[0] + " de " + pages.size() + " videos enviados a Descargas.";
-                if (!missing.isEmpty()) msg += "\n\nNo encontré el video en:\n• " + android.text.TextUtils.join("\n• ", missing);
-                if (crawlCancel) msg = "Revisión cancelada.\n\n" + msg;
-                ui.dialog(this).setTitle("Descarga masiva").setMessage(msg)
-                        .setPositiveButton("Ver descargas", (d, w) -> startActivity(new Intent(this, DownloadsActivity.class)))
-                        .setNegativeButton("Cerrar", null).show();
+                crawling = false;
+                getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                if (!crawlCancel) toast("Revisión lista: " + ok[0] + " de " + pages.size() + " videos encontrados");
                 return;
             }
             found.clear();
             firstHit[0] = 0;
             final int myIdx = idx[0];
-            crawlText.setText("Revisando " + (myIdx + 1) + " de " + pages.size() + " · " + ok[0] + " encontrados");
+            crawlText.setText("Revisando con la página abierta " + (myIdx + 1) + " de " + pages.size()
+                    + " · no apagues la pantalla");
             crawlWeb.loadUrl(pages.get(myIdx).url);
             final long start = System.currentTimeMillis();
             final Runnable[] poll = new Runnable[1];
@@ -2004,7 +2034,11 @@ public class MainActivity extends Activity {
             crawlText = ui.label(this, "", 13, ui.bg);
             crawlBar.addView(crawlText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             Button cancel = ui.flatButton(this, "Cancelar", ui.bg);
-            cancel.setOnClickListener(v -> crawlCancel = true);
+            cancel.setOnClickListener(v -> {
+                crawlCancel = true;
+                crawlStoppedByUser = true;
+                toast("Revisión detenida. Las páginas pendientes quedan en Descargas.");
+            });
             crawlBar.addView(cancel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)));
             FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.gravity = Gravity.BOTTOM;
