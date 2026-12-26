@@ -533,11 +533,24 @@ public class DownloadService extends Service {
         if (audioPart != null && !it.audio) {
             notifyFg(baseNotification("Uniendo imagen y sonido…", it.name, -1, 0, true));
             tmp = new File(Storage.partialDir(this), it.id + ".merged.mp4");
-            if (Remuxer.merge(part, audioPart, tmp) && valid(tmp, true, true)) {
+            boolean merged = false;
+            boolean fmp4 = ".mp4".equals(ext) && audioPart.getName().endsWith(".mp4");
+            if (fmp4) {
+                merged = Fmp4Merger.merge(part, audioPart, tmp) && Remuxer.readable(tmp, true, true);
+                if (merged) note.append("\nResultado: imagen y sonido unidos en MP4 (por pedazos).");
+                else note.append("\nUnión por pedazos falló: ").append(Fmp4Merger.lastError != null ? Fmp4Merger.lastError : "el resultado no se pudo leer");
+            }
+            if (!merged) {
+                tmp.delete();
+                Remuxer.lastError = null;
+                merged = Remuxer.merge(part, audioPart, tmp) && Remuxer.readable(tmp, true, true);
+                if (merged) note.append("\nResultado: imagen y sonido unidos en MP4.");
+                else note.append("\nUnión normal falló: ").append(Remuxer.lastError != null ? Remuxer.lastError : "el resultado no se pudo leer");
+            }
+            if (merged) {
                 toPublish = tmp;
                 name = base + ".mp4";
                 outMime = "video/mp4";
-                note.append("\nResultado: imagen y sonido unidos en MP4.");
             } else {
                 tmp.delete();
                 tmp = null;

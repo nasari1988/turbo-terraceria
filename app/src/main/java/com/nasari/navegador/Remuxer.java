@@ -32,6 +32,42 @@ public final class Remuxer {
         }
     }
 
+    public static String lastError;
+
+    /** Comprueba que se puedan leer muestras de imagen y/o sonido (sirve aunque no tenga duración). */
+    public static boolean readable(File f, boolean needVideo, boolean needAudio) {
+        MediaExtractor ex = new MediaExtractor();
+        try {
+            ex.setDataSource(f.getAbsolutePath());
+            int vt = -1, at = -1;
+            for (int i = 0; i < ex.getTrackCount(); i++) {
+                String m = ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME);
+                if (m == null) continue;
+                if (m.startsWith("video/") && vt < 0) vt = i;
+                if (m.startsWith("audio/") && at < 0) at = i;
+            }
+            if ((needVideo && vt < 0) || (needAudio && at < 0)) return false;
+            if (vt >= 0) ex.selectTrack(vt);
+            if (at >= 0) ex.selectTrack(at);
+            boolean gotV = vt < 0, gotA = at < 0;
+            ByteBuffer buf = ByteBuffer.allocate(4 * 1024 * 1024);
+            for (int n = 0; n < 2000 && !(gotV && gotA); n++) {
+                int t = ex.getSampleTrackIndex();
+                if (t < 0) break;
+                if (ex.readSampleData(buf, 0) > 0) {
+                    if (t == vt) gotV = true;
+                    if (t == at) gotA = true;
+                }
+                ex.advance();
+            }
+            return gotV && gotA;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            ex.release();
+        }
+    }
+
     public static Probe probe(File f) {
         Probe p = new Probe();
         MediaExtractor ex = new MediaExtractor();
@@ -117,6 +153,7 @@ public final class Remuxer {
             mux.stop();
             return true;
         } catch (Exception e) {
+            lastError = e.getMessage() != null ? e.getMessage() : e.toString();
             return false;
         } finally {
             try { if (mux != null) { if (started) mux.stop(); mux.release(); } } catch (Exception ignored) {}
