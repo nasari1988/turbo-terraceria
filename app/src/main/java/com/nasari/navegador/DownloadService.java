@@ -505,52 +505,86 @@ public class DownloadService extends Service {
 
     // ---------- Final: convertir y guardar en la carpeta ----------
 
+    /** Un resultado sirve si tiene imagen (o sonido si se pidió solo audio), duración y, si debía, sonido. */
+    private static boolean valid(File f, boolean needVideo, boolean needAudio) {
+        if (f == null || !f.exists() || f.length() < 1024) return false;
+        Remuxer.Probe p = Remuxer.probe(f);
+        if (needVideo && p.videoMime == null) return false;
+        if (needAudio && p.audioMime == null) return false;
+        return p.durationMs > 0;
+    }
+
     private void finish(Db.Item it, File part, String ext, String mime, boolean ts, File audioPart) throws Exception {
         String base = Storage.safeName(it.name).replaceAll("(?i)\\.(mp4|m4v|webm|mkv|mov|3gp|flv|avi|ts|m4a|mp3|jpg|jpeg|png|webp|gif|avif)$", "");
         File toPublish = part;
         String name = base + ext;
         String outMime = mime;
         File tmp = null;
+        StringBuilder note = new StringBuilder();
+        boolean image = mime != null && mime.startsWith("image/");
+        Remuxer.Probe src = image ? null : Remuxer.probe(part);
+        if (src != null) note.append("Descargado (").append(ext).append("): ").append(src.describe());
+        if (audioPart != null) {
+            Remuxer.Probe ap = Remuxer.probe(audioPart);
+            note.append("\nEl audio venía aparte: ").append(ap.describe());
+        }
+
         if (audioPart != null && !it.audio) {
             notifyFg(baseNotification("Uniendo imagen y sonido…", it.name, -1, 0, true));
             tmp = new File(Storage.partialDir(this), it.id + ".merged.mp4");
-            if (Remuxer.merge(part, audioPart, tmp)) {
+            if (Remuxer.merge(part, audioPart, tmp) && valid(tmp, true, true)) {
                 toPublish = tmp;
                 name = base + ".mp4";
                 outMime = "video/mp4";
+                note.append("\nResultado: imagen y sonido unidos en MP4.");
             } else {
-                // No se pudieron unir: guardar el sonido como archivo aparte para no perderlo.
+                tmp.delete();
+                tmp = null;
                 File aout = new File(Storage.partialDir(this), it.id + ".solo_audio.m4a");
-                boolean ok = Remuxer.remux(audioPart, aout, true);
-                Storage.publish(this, ok ? aout : audioPart, base + " (audio)" + (ok ? ".m4a" : ".aac"), ok ? "audio/mp4" : "audio/aac");
+                boolean ok = Remuxer.remux(audioPart, aout, true) && valid(aout, false, true);
+                String an = base + " (audio)" + (ok ? ".m4a" : ".aac");
+                Storage.publish(this, ok ? aout : audioPart, an, ok ? "audio/mp4" : "audio/aac");
                 aout.delete();
+                note.append("\nNo se pudieron unir. El sonido se guardó aparte como \"").append(an).append("\".");
                 if (ts && it.convert) {
                     File conv = new File(Storage.partialDir(this), it.id + ".conv.mp4");
-                    if (Remuxer.remux(part, conv, false)) {
+                    if (Remuxer.remux(part, conv, false) && valid(conv, true, false)) {
                         tmp = conv;
                         toPublish = conv;
                         name = base + ".mp4";
                         outMime = "video/mp4";
-                    }
+                    } else conv.delete();
                 }
             }
         } else if (it.audio) {
             notifyFg(baseNotification("Separando el audio…", it.name, -1, 0, true));
             tmp = new File(Storage.partialDir(this), it.id + ".audio.m4a");
-            if (Remuxer.remux(part, tmp, true)) {
+            if (Remuxer.remux(part, tmp, true) && valid(tmp, false, true)) {
                 toPublish = tmp;
                 name = base + ".m4a";
                 outMime = "audio/mp4";
+                note.append("\nResultado: solo audio en M4A.");
+            } else {
+                tmp.delete();
+                tmp = null;
+                note.append("\nNo se pudo separar el audio; se guardó el archivo completo.");
             }
-        } else if (ts && it.convert) {
+        } else if (ts && it.convert && src != null) {
             notifyFg(baseNotification("Convirtiendo a MP4…", it.name, -1, 0, true));
             tmp = new File(Storage.partialDir(this), it.id + ".conv.mp4");
-            if (Remuxer.remux(part, tmp, false)) {
+            if (Remuxer.remux(part, tmp, false) && valid(tmp, src.videoMime != null, src.audioMime != null)) {
                 toPublish = tmp;
                 name = base + ".mp4";
                 outMime = "video/mp4";
+                note.append("\nResultado: convertido a MP4.");
+            } else {
+                tmp.delete();
+                tmp = null;
+                note.append("\nNo se pudo convertir a MP4 sin perder algo; se guardó el original (").append(ext)
+                        .append("). Se abre con NavNas o con VLC.");
             }
         }
+        if (src != null && !src.ok()) note.append("\nAviso: el archivo descargado no parece un video válido.");
         notifyFg(baseNotification("Guardando…", name, -1, 0, true));
         Uri uri = Storage.publish(this, toPublish, name, outMime);
         ContentValues v = new ContentValues();
@@ -560,7 +594,7 @@ public class DownloadService extends Service {
         v.put("done", toPublish.length());
         v.put("total", toPublish.length());
         Db.get(this).update(it.id, v);
-        Db.get(this).setStatus(it.id, Db.DONE, null);
+        Db.get(this).setStatus(it.id, Db.DONE, note.length() > 0 ? note.toString() : null);
         part.delete();
         if (tmp != null) tmp.delete();
         if (audioPart != null) audioPart.delete();

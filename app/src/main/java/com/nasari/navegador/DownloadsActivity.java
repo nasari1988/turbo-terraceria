@@ -209,6 +209,27 @@ public class DownloadsActivity extends Activity {
             labels.add("Reanudar");
             actions.add(() -> DownloadService.command(this, DownloadService.ACT_RESUME, it.id));
         }
+        labels.add("Ver detalles");
+        actions.add(() -> {
+            StringBuilder b = new StringBuilder();
+            b.append("Estado: ").append(status(it));
+            if (it.mime != null) b.append("\nTipo: ").append(it.mime);
+            if (it.error != null && !it.error.isEmpty()) b.append("\n\n").append(it.error);
+            b.append("\n\nEnlace del video:\n").append(it.url);
+            if (it.audioUrl != null) b.append("\n\nEnlace del audio aparte:\n").append(it.audioUrl);
+            if (it.page != null) b.append("\n\nPágina:\n").append(it.page);
+            android.widget.TextView tv = new android.widget.TextView(ui.dialogContext(this));
+            tv.setText(b.toString());
+            tv.setTextIsSelectable(true);
+            tv.setPadding(Ui.dp(this, 20), Ui.dp(this, 12), Ui.dp(this, 20), 0);
+            android.widget.ScrollView sv = new android.widget.ScrollView(ui.dialogContext(this));
+            sv.addView(tv);
+            ui.dialog(this).setTitle(it.name).setView(sv).setPositiveButton("OK", null)
+                    .setNeutralButton("Copiar", (d, w) -> {
+                        ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("detalles", b.toString()));
+                        Toast.makeText(this, "Detalles copiados", Toast.LENGTH_SHORT).show();
+                    }).show();
+        });
         labels.add("Copiar enlace");
         actions.add(() -> {
             ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("enlace", it.url));

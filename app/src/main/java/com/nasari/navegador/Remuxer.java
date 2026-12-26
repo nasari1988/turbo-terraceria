@@ -14,6 +14,56 @@ import java.nio.ByteBuffer;
  */
 public final class Remuxer {
 
+    /** Qué pistas tiene un archivo. */
+    public static class Probe {
+        public String videoMime, audioMime;
+        public long durationMs;
+
+        public boolean ok() {
+            return videoMime != null || audioMime != null;
+        }
+
+        public String describe() {
+            StringBuilder b = new StringBuilder();
+            b.append("imagen ").append(videoMime != null ? videoMime.replace("video/", "") : "ninguna");
+            b.append(", sonido ").append(audioMime != null ? audioMime.replace("audio/", "") : "ninguno");
+            if (durationMs > 0) b.append(", ").append(durationMs / 1000).append(" s");
+            return b.toString();
+        }
+    }
+
+    public static Probe probe(File f) {
+        Probe p = new Probe();
+        MediaExtractor ex = new MediaExtractor();
+        try {
+            ex.setDataSource(f.getAbsolutePath());
+            for (int i = 0; i < ex.getTrackCount(); i++) {
+                MediaFormat fm = ex.getTrackFormat(i);
+                String m = fm.getString(MediaFormat.KEY_MIME);
+                if (m == null) continue;
+                if (m.startsWith("video/") && p.videoMime == null) p.videoMime = m;
+                if (m.startsWith("audio/") && p.audioMime == null) p.audioMime = m;
+                if (fm.containsKey(MediaFormat.KEY_DURATION))
+                    p.durationMs = Math.max(p.durationMs, fm.getLong(MediaFormat.KEY_DURATION) / 1000);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            ex.release();
+        }
+        if (p.durationMs <= 0) {
+            android.media.MediaMetadataRetriever r = new android.media.MediaMetadataRetriever();
+            try {
+                r.setDataSource(f.getAbsolutePath());
+                String d = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION);
+                if (d != null) p.durationMs = Long.parseLong(d);
+            } catch (Exception ignored) {
+            } finally {
+                try { r.release(); } catch (Exception ignored) {}
+            }
+        }
+        return p;
+    }
+
     /** Une la imagen de un archivo con el sonido de otro en un solo MP4, sin volver a codificar. */
     public static boolean merge(File video, File audio, File out) {
         MediaExtractor ev = new MediaExtractor();
@@ -99,7 +149,8 @@ public final class Remuxer {
                     ex.selectTrack(i);
                     used++;
                 } catch (Exception e) {
-                    map[i] = -1;
+                    // Si el sonido no cabe en MP4, mejor no convertir que entregar un video mudo.
+                    return false;
                 }
                 if (audioOnly && used > 0) break;
             }
