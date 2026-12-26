@@ -24,7 +24,7 @@ public class Db extends SQLiteOpenHelper {
     }
 
     private Db(Context ctx) {
-        super(ctx, "navegador.db", null, 2);
+        super(ctx, "navegador.db", null, 3);
     }
 
     @Override
@@ -34,7 +34,7 @@ public class Db extends SQLiteOpenHelper {
                 + "seg_done INTEGER DEFAULT 0, seg_total INTEGER DEFAULT 0, out_uri TEXT, mime TEXT, "
                 + "created INTEGER, finished INTEGER DEFAULT 0, error TEXT, conv INTEGER DEFAULT 0, "
                 + "audio INTEGER DEFAULT 0, hidden INTEGER DEFAULT 0, audio_url TEXT, aseg_done INTEGER DEFAULT 0, "
-                + "aseg_total INTEGER DEFAULT 0, a_done INTEGER DEFAULT 0)");
+                + "aseg_total INTEGER DEFAULT 0, a_done INTEGER DEFAULT 0, sub_url TEXT, max_height INTEGER DEFAULT 0, album TEXT)");
         db.execSQL("CREATE TABLE history (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT, title TEXT, time INTEGER)");
         db.execSQL("CREATE TABLE favorites (url TEXT PRIMARY KEY, title TEXT, time INTEGER)");
     }
@@ -47,13 +47,19 @@ public class Db extends SQLiteOpenHelper {
             db.execSQL("ALTER TABLE downloads ADD COLUMN aseg_total INTEGER DEFAULT 0");
             db.execSQL("ALTER TABLE downloads ADD COLUMN a_done INTEGER DEFAULT 0");
         }
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE downloads ADD COLUMN sub_url TEXT");
+            db.execSQL("ALTER TABLE downloads ADD COLUMN max_height INTEGER DEFAULT 0");
+            db.execSQL("ALTER TABLE downloads ADD COLUMN album TEXT");
+        }
     }
 
     // ---------- Descargas ----------
 
     public static class Item {
         public long id;
-        public String url, page, ua, name, outUri, mime, error, audioUrl;
+        public String url, page, ua, name, outUri, mime, error, audioUrl, subUrl, album;
+        public int maxHeight;
         public int kind, status, segDone, segTotal, asegDone, asegTotal;
         public long aDone;
         public long done, total, created, finished;
@@ -88,6 +94,9 @@ public class Db extends SQLiteOpenHelper {
         i.asegDone = c.getInt(c.getColumnIndexOrThrow("aseg_done"));
         i.asegTotal = c.getInt(c.getColumnIndexOrThrow("aseg_total"));
         i.aDone = c.getLong(c.getColumnIndexOrThrow("a_done"));
+        i.subUrl = c.getString(c.getColumnIndexOrThrow("sub_url"));
+        i.maxHeight = c.getInt(c.getColumnIndexOrThrow("max_height"));
+        i.album = c.getString(c.getColumnIndexOrThrow("album"));
         return i;
     }
 
@@ -95,9 +104,16 @@ public class Db extends SQLiteOpenHelper {
         return add(url, page, ua, name, kind, convert, audio, null);
     }
 
-    public synchronized long add(String url, String page, String ua, String name, int kind, boolean convert, boolean audio, String audioUrl) {
+    public long add(String url, String page, String ua, String name, int kind, boolean convert, boolean audio, String audioUrl) {
+        return add(url, page, ua, name, kind, convert, audio, audioUrl, null, 0);
+    }
+
+    public synchronized long add(String url, String page, String ua, String name, int kind, boolean convert, boolean audio,
+                                 String audioUrl, String subUrl, int maxHeight) {
         ContentValues v = new ContentValues();
         v.put("audio_url", audioUrl);
+        v.put("sub_url", subUrl);
+        v.put("max_height", maxHeight);
         v.put("url", url);
         v.put("page", page);
         v.put("ua", ua);
@@ -135,11 +151,65 @@ public class Db extends SQLiteOpenHelper {
     }
 
     public synchronized Item nextQueued() {
-        try (Cursor c = getReadableDatabase().query("downloads", null,
-                "status IN (" + QUEUED + "," + WAITING_WIFI + "," + RETRYING + "," + RUNNING + ")",
-                null, null, null, "created ASC", "1")) {
+        return nextQueued(java.util.Collections.emptySet());
+    }
+
+    /** La siguiente pendiente que no esté ya en manos de otro trabajador. */
+    public synchronized Item nextQueued(java.util.Set<Long> busy) {
+        StringBuilder w = new StringBuilder("status IN (" + QUEUED + "," + WAITING_WIFI + "," + RETRYING + "," + RUNNING + ")");
+        if (!busy.isEmpty()) {
+            w.append(" AND id NOT IN (");
+            boolean first = true;
+            for (Long id : busy) {
+                if (!first) w.append(',');
+                w.append(id);
+                first = false;
+            }
+            w.append(')');
+        }
+        try (Cursor c = getReadableDatabase().query("downloads", null, w.toString(), null, null, null, "created ASC", "1")) {
             return c.moveToFirst() ? read(c) : null;
         }
+    }
+
+    /** Registra un archivo creado dentro de la app (recorte, etc.) como descarga terminada. */
+    public synchronized long addDone(String name, String uri, String mime, long size, String album) {
+        ContentValues v = new ContentValues();
+        v.put("url", uri);
+        v.put("name", name);
+        v.put("kind", KIND_FILE);
+        v.put("status", DONE);
+        v.put("out_uri", uri);
+        v.put("mime", mime);
+        v.put("done", size);
+        v.put("total", size);
+        v.put("album", album);
+        long now = System.currentTimeMillis();
+        v.put("created", now);
+        v.put("finished", now);
+        return getWritableDatabase().insert("downloads", null, v);
+    }
+
+    /** Álbumes usados en la biblioteca. */
+    public synchronized List<String> albums() {
+        List<String> out = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT DISTINCT album FROM downloads WHERE album IS NOT NULL AND album<>'' AND status=" + DONE + " ORDER BY album", null)) {
+            while (c.moveToNext()) out.add(c.getString(0));
+        }
+        return out;
+    }
+
+    public void setAlbum(long id, String album) {
+        ContentValues v = new ContentValues();
+        v.put("album", album);
+        update(id, v);
+    }
+
+    public void rename(long id, String name, String uri) {
+        ContentValues v = new ContentValues();
+        v.put("name", name);
+        if (uri != null) v.put("out_uri", uri);
+        update(id, v);
     }
 
     public synchronized void update(long id, ContentValues v) {

@@ -34,6 +34,72 @@ public final class Remuxer {
 
     public static String lastError;
 
+    /**
+     * Recorta un pedazo de un video sin volver a codificar. Empieza en el cuadro clave
+     * anterior al inicio pedido, así que puede iniciar un poco antes.
+     */
+    public static boolean trim(android.content.Context ctx, android.net.Uri in, File out, long startUs, long endUs) {
+        MediaExtractor ex = new MediaExtractor();
+        MediaMuxer mux = null;
+        boolean started = false;
+        try {
+            ex.setDataSource(ctx, in, null);
+            int n = ex.getTrackCount();
+            int[] map = new int[n];
+            mux = new MediaMuxer(out.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            int vt = -1;
+            for (int i = 0; i < n; i++) {
+                map[i] = -1;
+                MediaFormat f = ex.getTrackFormat(i);
+                String m = f.getString(MediaFormat.KEY_MIME);
+                if (m == null || !(m.startsWith("video/") || m.startsWith("audio/"))) continue;
+                map[i] = mux.addTrack(f);
+                ex.selectTrack(i);
+                if (m.startsWith("video/") && vt < 0) vt = i;
+            }
+            if (vt < 0 && n == 0) return false;
+            try {
+                android.media.MediaMetadataRetriever r = new android.media.MediaMetadataRetriever();
+                r.setDataSource(ctx, in);
+                String rot = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION);
+                r.release();
+                if (rot != null) mux.setOrientationHint(Integer.parseInt(rot));
+            } catch (Exception ignored) {
+            }
+            ex.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+            long base = Math.max(0, ex.getSampleTime());
+            mux.start();
+            started = true;
+            ByteBuffer buf = ByteBuffer.allocate(4 * 1024 * 1024);
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            int wrote = 0;
+            while (true) {
+                int t = ex.getSampleTrackIndex();
+                if (t < 0) break;
+                long time = ex.getSampleTime();
+                if (time > endUs) break;
+                int size = ex.readSampleData(buf, 0);
+                if (size < 0) break;
+                if (map[t] >= 0 && time >= base) {
+                    info.set(0, size, time - base,
+                            (ex.getSampleFlags() & MediaExtractor.SAMPLE_FLAG_SYNC) != 0 ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0);
+                    mux.writeSampleData(map[t], buf, info);
+                    wrote++;
+                }
+                ex.advance();
+            }
+            started = false;
+            mux.stop();
+            return wrote > 0;
+        } catch (Exception e) {
+            lastError = e.getMessage();
+            return false;
+        } finally {
+            try { if (mux != null) { if (started) mux.stop(); mux.release(); } } catch (Exception ignored) {}
+            ex.release();
+        }
+    }
+
     /** Comprueba que se puedan leer muestras de imagen y/o sonido (sirve aunque no tenga duración). */
     public static boolean readable(File f, boolean needVideo, boolean needAudio) {
         MediaExtractor ex = new MediaExtractor();

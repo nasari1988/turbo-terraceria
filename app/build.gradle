@@ -10,8 +10,10 @@ android {
         applicationId 'com.nasari.navegador'
         minSdk 29
         targetSdk 35
-        versionCode 17
-        versionName '3.7'
+        def run = (System.getenv("GITHUB_RUN_NUMBER") ?: "0").toInteger()
+        versionCode Math.max(run, 18)
+        versionName "4." + run
+        buildConfigField "int", "RUN", String.valueOf(run)
     }
 
     signingConfigs {
@@ -30,6 +32,10 @@ android {
         }
     }
 
+    buildFeatures {
+        buildConfig true
+    }
+
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
@@ -41,4 +47,9 @@ dependencies {
     implementation 'androidx.media3:media3-exoplayer:1.5.1'
     implementation 'androidx.media3:media3-exoplayer-hls:1.5.1'
     implementation 'androidx.media3:media3-ui:1.5.1'
+    implementation 'androidx.media3:media3-session:1.5.1'
+    implementation 'androidx.media3:media3-cast:1.5.1'
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'androidx.mediarouter:mediarouter:1.7.0'
+    implementation 'com.google.android.gms:play-services-cast-framework:22.0.0'
 }

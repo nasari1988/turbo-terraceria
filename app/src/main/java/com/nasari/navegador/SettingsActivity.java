@@ -54,7 +54,7 @@ public class SettingsActivity extends Activity {
 
         content.addView(ui.sectionTitle(this, "Apariencia"));
         LinearLayout look = card();
-        String themeKey = prefs.getString(Prefs.THEME, "arena");
+        String themeKey = prefs.getString(Prefs.THEME, "azul");
         int ti = 0;
         for (int i = 0; i < Ui.THEME_KEYS.length; i++) if (Ui.THEME_KEYS[i].equals(themeKey)) ti = i;
         look.addView(actionRow("Tema", Ui.THEME_NAMES[ti], "Cambiar", () -> ui.dialog(this).setTitle("Tema")
@@ -80,6 +80,41 @@ public class SettingsActivity extends Activity {
         TextView resume = ui.label(this, "Si se corta el internet, las descargas se reanudan solas donde se quedaron.", 12, ui.muted);
         resume.setPadding(Ui.dp(this, 18), Ui.dp(this, 8), Ui.dp(this, 18), 0);
         content.addView(resume);
+
+        content.addView(ui.sectionTitle(this, "Cómo descargar"));
+        LinearLayout sim = new LinearLayout(this);
+        sim.setBackground(Ui.round(ui.card, Ui.dp(this, 12)));
+        sim.setPadding(Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4));
+        int curSim = prefs.getInt("simultaneas", 1);
+        for (int i = 1; i <= 3; i++) {
+            final int n = i;
+            Button b = ui.flatButton(this, i == 1 ? "1 a la vez" : i + " a la vez", i == curSim ? ui.onAccent : ui.muted);
+            if (i == curSim) b.setBackground(Ui.round(ui.accent, Ui.dp(this, 9)));
+            b.setOnClickListener(v -> {
+                prefs.edit().putInt("simultaneas", n).apply();
+                DownloadService.kick(this);
+                render();
+            });
+            sim.addView(b, new LinearLayout.LayoutParams(0, Ui.dp(this, 44), 1f));
+        }
+        content.addView(sim, margins());
+        TextView simNote = ui.label(this, "Más a la vez termina antes en conjunto, pero cada una va más lenta.", 12, ui.muted);
+        simNote.setPadding(Ui.dp(this, 18), Ui.dp(this, 8), Ui.dp(this, 18), Ui.dp(this, 10));
+        content.addView(simNote);
+        LinearLayout sched = card();
+        int from = prefs.getInt("noche_desde", 23), to = prefs.getInt("noche_hasta", 7);
+        sched.addView(switchRow("Descargar solo en un horario", "De " + from + ":00 a " + to + ":00 (por ejemplo, de noche)", "solo_noche", false));
+        sched.addView(actionRow("Horario", "De " + from + ":00 a " + to + ":00", "Cambiar", this::pickHours));
+        sched.addView(switchRow("Descargar solo mientras carga", "Espera a que conectes el cargador", "solo_cargando", false));
+        content.addView(sched);
+
+        content.addView(ui.sectionTitle(this, "Reproductor y extras"));
+        LinearLayout extras = card();
+        extras.addView(switchRow("Seguir sonando en segundo plano", "Con la pantalla apagada o en otra app, con controles en la notificación", "segundo_plano", true));
+        extras.addView(switchRow("Ofrecer enlaces copiados", "Al copiar un enlace en otra app, NavNas te ofrece abrirlo o descargarlo", "portapapeles", true));
+        extras.addView(switchRow("Avisarme de versiones nuevas", "Revisa GitHub dos veces al día", "buscar_actualizaciones", true));
+        extras.addView(actionRow("Versión instalada", "NavNas " + UpdateChecker.currentRun(), "Buscar", () -> UpdateChecker.check(this, true)));
+        content.addView(extras);
 
         content.addView(ui.sectionTitle(this, "Bloqueo de anuncios"));
         LinearLayout seg = new LinearLayout(this);
@@ -190,10 +225,21 @@ public class SettingsActivity extends Activity {
         sw.setChecked(prefs.getBoolean(key, def));
         sw.setOnCheckedChangeListener((b, on) -> {
             prefs.edit().putBoolean(key, on).apply();
-            if (Prefs.WIFI_ONLY.equals(key)) DownloadService.kick(this);
+            if (Prefs.WIFI_ONLY.equals(key) || "solo_noche".equals(key) || "solo_cargando".equals(key)) DownloadService.kick(this);
         });
         row.setOnClickListener(v -> sw.toggle());
         return row;
+    }
+
+    private void pickHours() {
+        final String[] hours = new String[24];
+        for (int i = 0; i < 24; i++) hours[i] = i + ":00";
+        ui.dialog(this).setTitle("Desde qué hora").setItems(hours, (d, from) ->
+                ui.dialog(this).setTitle("Hasta qué hora").setItems(hours, (d2, to) -> {
+                    prefs.edit().putInt("noche_desde", from).putInt("noche_hasta", to).apply();
+                    DownloadService.kick(this);
+                    render();
+                }).show()).show();
     }
 
     private void chooseFolder() {

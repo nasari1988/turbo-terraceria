@@ -148,7 +148,7 @@ public class DownloadsActivity extends Activity {
             case Db.PAUSED:
                 return "En pausa · " + (it.total > 0 ? (it.done * 100 / it.total) + "%" : Ui.size(it.done)) + " · toca para seguir";
             case Db.WAITING_WIFI:
-                return "Esperando Wi‑Fi";
+                return it.error != null ? it.error : "Esperando Wi‑Fi";
             case Db.RETRYING:
                 return it.error != null ? it.error : "Reintentando…";
             case Db.FAILED:

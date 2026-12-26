@@ -158,6 +158,25 @@ public final class Hls {
         return out;
     }
 
+    /** Subtítulos que anuncia la lista maestra (#EXT-X-MEDIA TYPE=SUBTITLES). */
+    public static List<AudioTrack> subtitleTracks(String playlistUrl, String body) {
+        List<AudioTrack> out = new ArrayList<>();
+        for (String raw : body.split("\\r?\\n")) {
+            String l = raw.trim();
+            if (!l.startsWith("#EXT-X-MEDIA:") || !"SUBTITLES".equals(attr(l, "TYPE"))) continue;
+            String uri = attr(l, "URI");
+            if (uri == null) continue;
+            AudioTrack t = new AudioTrack();
+            t.group = attr(l, "GROUP-ID");
+            t.name = attr(l, "NAME");
+            t.lang = attr(l, "LANGUAGE");
+            t.isDefault = "YES".equals(attr(l, "DEFAULT"));
+            t.url = resolve(playlistUrl, uri);
+            out.add(t);
+        }
+        return out;
+    }
+
     /** Pista de audio para una calidad: la predeterminada de su grupo, o la primera. */
     public static String audioFor(List<AudioTrack> tracks, String group) {
         if (tracks.isEmpty()) return null;

@@ -18,8 +18,8 @@ import android.widget.TextView;
 /** Colores del tema y utilidades para construir la interfaz en código. */
 public final class Ui {
 
-    public static final String[] THEME_KEYS = {"arena", "claro", "cielo", "gris", "oscuro", "sistema"};
-    public static final String[] THEME_NAMES = {"Arena", "Claro", "Cielo", "Gris suave", "Oscuro", "Según el teléfono"};
+    public static final String[] THEME_KEYS = {"azul", "menta", "sistema", "arena", "claro", "cielo", "gris", "oscuro"};
+    public static final String[] THEME_NAMES = {"Azul sereno", "Verde menta", "Azul de día, oscuro de noche", "Arena", "Claro", "Cielo", "Gris suave", "Oscuro"};
 
     public final boolean dark;
     public final int bg, bar, field, card, text, muted, accent, accentText, onAccent, divider;
@@ -41,12 +41,18 @@ public final class Ui {
 
     public static Ui get(Context ctx) {
         SharedPreferences p = Prefs.get(ctx);
-        String key = p.getString(Prefs.THEME, "arena");
+        String key = p.getString(Prefs.THEME, "azul");
         if ("sistema".equals(key)) {
             int mode = ctx.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-            key = mode == Configuration.UI_MODE_NIGHT_YES ? "oscuro" : "arena";
+            key = mode == Configuration.UI_MODE_NIGHT_YES ? "oscuro" : "azul";
         }
         switch (key) {
+            case "azul":
+                return new Ui(false, "#F3F6FB", "#FFFFFF", "#E4EBF7", "#FFFFFF", "#111827", "#556070", "#1D4ED8", "#1D4ED8", "#FFFFFF", "#DCE3EE");
+            case "menta":
+                return new Ui(false, "#F5F8F6", "#FFFFFF", "#E3F0EA", "#FFFFFF", "#12201A", "#53645C", "#0F7A5A", "#0D6E51", "#FFFFFF", "#DCE7E1");
+            case "arena":
+                return new Ui(false, "#F5EFE6", "#FBF6EE", "#EBE2D4", "#FFFBF5", "#2B2118", "#6B5B4A", "#B4531A", "#9A4515", "#FFFFFF", "#E3D8C8");
             case "claro":
                 return new Ui(false, "#F6F7F9", "#FFFFFF", "#ECEFF3", "#FFFFFF", "#1A2230", "#5A6575", "#C2410C", "#C2410C", "#FFFFFF", "#DDE2E8");
             case "cielo":
@@ -56,7 +62,7 @@ public final class Ui {
             case "oscuro":
                 return new Ui(true, "#121821", "#1E2A3A", "#2A3A50", "#1E2A3A", "#E8EDF3", "#9FB0C3", "#FF6B2C", "#FF8A57", "#121821", "#2A3A50");
             default:
-                return new Ui(false, "#F5EFE6", "#FBF6EE", "#EBE2D4", "#FFFBF5", "#2B2118", "#6B5B4A", "#B4531A", "#9A4515", "#FFFFFF", "#E3D8C8");
+                return new Ui(false, "#F3F6FB", "#FFFFFF", "#E4EBF7", "#FFFFFF", "#111827", "#556070", "#1D4ED8", "#1D4ED8", "#FFFFFF", "#DCE3EE");
         }
     }
 
@@ -81,6 +87,53 @@ public final class Ui {
         return new android.view.ContextThemeWrapper(ctx, dark
                 ? android.R.style.Theme_DeviceDefault_Dialog_Alert
                 : android.R.style.Theme_DeviceDefault_Light_Dialog_Alert);
+    }
+
+    /**
+     * Hoja que sube desde abajo, con esquinas redondeadas y una manija.
+     * Devuelve el diálogo ya armado; el contenido va en {@code content}.
+     */
+    public android.app.Dialog sheet(Context ctx, String title, View content) {
+        android.app.Dialog d = new android.app.Dialog(ctx, dark
+                ? android.R.style.Theme_DeviceDefault_Dialog_NoActionBar
+                : android.R.style.Theme_DeviceDefault_Light_Dialog_NoActionBar);
+        LinearLayout box = new LinearLayout(ctx);
+        box.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(bg);
+        float r = dp(ctx, 24);
+        g.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
+        box.setBackground(g);
+        box.setPadding(dp(ctx, 16), dp(ctx, 10), dp(ctx, 16), dp(ctx, 16));
+        View handle = new View(ctx);
+        handle.setBackground(round(divider, dp(ctx, 3)));
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(dp(ctx, 40), dp(ctx, 5));
+        hlp.gravity = Gravity.CENTER_HORIZONTAL;
+        hlp.bottomMargin = dp(ctx, 10);
+        box.addView(handle, hlp);
+        if (title != null) {
+            TextView t = label(ctx, title, 19, text);
+            t.setTypeface(t.getTypeface(), android.graphics.Typeface.BOLD);
+            t.setPadding(dp(ctx, 4), 0, dp(ctx, 4), dp(ctx, 10));
+            box.addView(t);
+        }
+        box.addView(content, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        d.setContentView(box);
+        android.view.Window w = d.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+            w.setLayout(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            w.setGravity(Gravity.BOTTOM);
+            w.getAttributes().windowAnimations = android.R.style.Animation_InputMethod;
+        }
+        return d;
+    }
+
+    /** Fija la altura máxima de una hoja (fracción de la pantalla). */
+    public static void sheetHeight(android.app.Dialog d, Context ctx, float fraction) {
+        android.view.Window w = d.getWindow();
+        if (w != null) w.setLayout(LinearLayout.LayoutParams.MATCH_PARENT,
+                (int) (ctx.getResources().getDisplayMetrics().heightPixels * fraction));
     }
 
     public static int dp(Context ctx, float v) {

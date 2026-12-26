@@ -51,15 +51,21 @@ public class DownloadService extends Service {
     }
 
     private final Object lock = new Object();
-    private volatile long currentId = -1;
-    private volatile int stopRequest = 0; // 1 pausa, 2 cancelar
-    private boolean running = false;
+    private final ThreadLocal<Long> cur = new ThreadLocal<>();
+    private final ThreadLocal<Long> lastNotifyTl = new ThreadLocal<>();
+    private final java.util.concurrent.ConcurrentHashMap<Long, Integer> stops = new java.util.concurrent.ConcurrentHashMap<>(); // 1 pausa, 2 cancelar
+    private final java.util.Set<Long> busy = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private int workers = 0;
     private int lastStartId = 0;
-    private final Map<Long, Integer> retries = new HashMap<>();
+    private final Map<Long, Integer> retries = new java.util.concurrent.ConcurrentHashMap<>();
     private NotificationManager nm;
     private ConnectivityManager cm;
     private ConnectivityManager.NetworkCallback netCallback;
-    private long lastNotify = 0;
+
+    private long curId() {
+        Long v = cur.get();
+        return v == null ? -1 : v;
+    }
 
     public static void kick(Context ctx) {
         ctx.startForegroundService(new Intent(ctx, DownloadService.class).setAction(ACT_KICK));
@@ -109,28 +115,30 @@ public class DownloadService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        startForegroundCompat(baseNotification("Preparando descargas…", null, -1, 0, true));
+        startForegroundCompat(summary());
         Db db = Db.get(this);
         String action = intent != null ? intent.getAction() : ACT_KICK;
         long id = intent != null ? intent.getLongExtra(EXTRA_ID, -1) : -1;
         if (ACT_PAUSE.equals(action)) {
-            if (id == currentId) stopRequest = 1;
+            if (busy.contains(id)) stops.put(id, 1);
             else db.setStatus(id, Db.PAUSED, null);
         } else if (ACT_RESUME.equals(action)) {
             retries.remove(id);
             db.setStatus(id, Db.QUEUED, null);
         } else if (ACT_CANCEL.equals(action)) {
-            if (id == currentId) stopRequest = 2;
+            if (busy.contains(id)) stops.put(id, 2);
             else {
                 deletePartials(id);
                 db.delete(id);
+                nm.cancel((int) (5000 + id));
             }
         }
         synchronized (this) {
             lastStartId = startId;
-            if (!running) {
-                running = true;
-                new Thread(this::loop, "descargas").start();
+            int want = Math.max(1, Math.min(3, Prefs.get(this).getInt("simultaneas", 1)));
+            while (workers < want) {
+                workers++;
+                new Thread(this::loop, "descargas-" + workers).start();
             }
         }
         wake();
@@ -180,34 +188,66 @@ public class DownloadService extends Service {
                 || c.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED));
     }
 
+    /** Motivo para esperar antes de descargar (sin internet, Wi-Fi, horario, carga), o null. */
+    private String blockReason() {
+        if (!online()) return "Sin internet, se reanudará sola";
+        if (!wifiOk()) return "Esperando Wi‑Fi";
+        if (Prefs.bool(this, "solo_noche", false)) {
+            int h = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
+            int from = Prefs.get(this).getInt("noche_desde", 23), to = Prefs.get(this).getInt("noche_hasta", 7);
+            boolean inside = from <= to ? (h >= from && h < to) : (h >= from || h < to);
+            if (!inside) return "Esperando el horario (" + from + ":00 a " + to + ":00)";
+        }
+        if (Prefs.bool(this, "solo_cargando", false)) {
+            android.os.BatteryManager bm = getSystemService(android.os.BatteryManager.class);
+            if (bm != null && !bm.isCharging()) return "Esperando a que el teléfono esté cargando";
+        }
+        return null;
+    }
+
+    private Notification summary() {
+        int n = busy.size();
+        return baseNotificationFor(-1, n > 0 ? "NavNas · " + n + (n == 1 ? " descarga en curso" : " descargas en curso") : "NavNas · descargas",
+                null, -1, 0, n == 0);
+    }
+
+    private void updateSummary() {
+        try {
+            nm.notify(FG_ID, summary());
+        } catch (Exception ignored) {
+        }
+    }
+
     private void loop() {
         Db db = Db.get(this);
         while (true) {
             Db.Item it;
             synchronized (this) {
-                it = db.nextQueued();
+                int want = Math.max(1, Math.min(3, Prefs.get(this).getInt("simultaneas", 1)));
+                it = workers > want ? null : db.nextQueued(busy);
                 if (it == null) {
-                    running = false;
-                    stopForeground(STOP_FOREGROUND_REMOVE);
-                    stopSelf(lastStartId);
+                    workers--;
+                    if (workers <= 0 && busy.isEmpty()) {
+                        workers = 0;
+                        stopForeground(STOP_FOREGROUND_REMOVE);
+                        stopSelf(lastStartId);
+                    }
                     return;
                 }
+                busy.add(it.id);
             }
-            if (!wifiOk()) {
-                db.setStatus(it.id, Db.WAITING_WIFI, "Esperando Wi‑Fi");
-                notifyFg(baseNotification("Esperando Wi‑Fi", it.name, -1, 0, false));
+            String block = blockReason();
+            if (block != null) {
+                db.setStatus(it.id, block.startsWith("Sin internet") ? Db.RETRYING : Db.WAITING_WIFI, block);
+                busy.remove(it.id);
+                updateSummary();
                 sleep(60000);
                 continue;
             }
-            if (!online()) {
-                db.setStatus(it.id, Db.RETRYING, "Sin internet, se reanudará sola");
-                notifyFg(baseNotification("Sin internet", it.name + " se reanudará sola", -1, 0, false));
-                sleep(60000);
-                continue;
-            }
-            currentId = it.id;
-            stopRequest = 0;
+            cur.set(it.id);
+            stops.remove(it.id);
             db.setStatus(it.id, Db.RUNNING, null);
+            updateSummary();
             try {
                 File part, audioPart = null;
                 String ext, mime;
@@ -245,13 +285,16 @@ public class DownloadService extends Service {
             } catch (Exception e) {
                 fail(it, e.getMessage() != null ? e.getMessage() : e.toString());
             } finally {
-                currentId = -1;
+                cur.remove();
+                busy.remove(it.id);
+                stops.remove(it.id);
+                nm.cancel((int) (5000 + it.id));
+                updateSummary();
             }
         }
     }
 
     private void retryLater(Db.Item it, String msg) {
-        currentId = -1;
         int n = retries.containsKey(it.id) ? retries.get(it.id) + 1 : 1;
         retries.put(it.id, n);
         if (n > MAX_RETRIES) {
@@ -261,6 +304,12 @@ public class DownloadService extends Service {
         Db.get(this).setStatus(it.id, Db.RETRYING, msg);
         notifyFg(baseNotification("Reintentando…", it.name, -1, 0, false));
         sleep(Math.min(60000, 2000L * n));
+        Integer st = stops.get(it.id);
+        if (st != null && st == 1) Db.get(this).setStatus(it.id, Db.PAUSED, null);
+        else if (st != null && st == 2) {
+            deletePartials(it.id);
+            Db.get(this).delete(it.id);
+        }
     }
 
     private void fail(Db.Item it, String msg) {
@@ -269,8 +318,10 @@ public class DownloadService extends Service {
     }
 
     private void checkStop() throws Stopped {
-        if (stopRequest == 1) throw new Stopped(false);
-        if (stopRequest == 2) throw new Stopped(true);
+        Integer r = stops.get(curId());
+        if (r == null) return;
+        if (r == 1) throw new Stopped(false);
+        if (r == 2) throw new Stopped(true);
     }
 
     private void deletePartials(long id) {
@@ -386,6 +437,11 @@ public class DownloadService extends Service {
         java.util.List<Hls.Variant> vs = Hls.variants(url, body);
         if (!vs.isEmpty()) {
             Hls.Variant v0 = vs.get(0);
+            if (it.maxHeight > 0) {
+                Hls.Variant fit = null;
+                for (Hls.Variant v : vs) if (v.height > 0 && v.height <= it.maxHeight) { fit = v; break; }
+                v0 = fit != null ? fit : vs.get(vs.size() - 1);
+            }
             if (audioUrl == null) audioUrl = Hls.audioFor(Hls.audioTracks(url, body), v0.audioGroup);
             url = v0.url;
             body = Hls.text(url, it.page, it.ua);
@@ -601,6 +657,17 @@ public class DownloadService extends Service {
         if (src != null && !src.ok()) note.append("\nAviso: el archivo descargado no parece un video válido.");
         notifyFg(baseNotification("Guardando…", name, -1, 0, true));
         Uri uri = Storage.publish(this, toPublish, name, outMime);
+        if (it.subUrl != null && !it.audio) {
+            try {
+                File sub = new File(Storage.partialDir(this), it.id + ".vtt");
+                saveSubtitles(it, sub);
+                Storage.publish(this, sub, base + ".vtt", "text/vtt");
+                sub.delete();
+                note.append("\nSubtítulos guardados como \"").append(base).append(".vtt\".");
+            } catch (Exception e) {
+                note.append("\nNo se pudieron bajar los subtítulos.");
+            }
+        }
         ContentValues v = new ContentValues();
         v.put("out_uri", uri.toString());
         v.put("mime", outMime);
@@ -615,6 +682,30 @@ public class DownloadService extends Service {
         notifyDone(it.id, name, uri, outMime);
     }
 
+    /** Baja subtítulos: un archivo .vtt directo o una lista HLS de pedazos .vtt que se unen. */
+    private void saveSubtitles(Db.Item it, File out) throws Exception {
+        String u = it.subUrl;
+        StringBuilder all = new StringBuilder();
+        if (u.toLowerCase(Locale.ROOT).contains(".m3u8")) {
+            Hls.Media m = Hls.media(u, Hls.text(u, it.page, it.ua));
+            boolean first = true;
+            for (Hls.Segment seg : m.segments) {
+                String txt = new String(Hls.fetch(seg.url, it.page, it.ua), "UTF-8");
+                if (!first) {
+                    int cut = txt.indexOf("\n\n");
+                    if (txt.startsWith("WEBVTT") && cut > 0) txt = txt.substring(cut + 2);
+                }
+                all.append(txt).append("\n");
+                first = false;
+            }
+        } else {
+            all.append(new String(Hls.fetch(u, it.page, it.ua), "UTF-8"));
+        }
+        try (FileOutputStream o = new FileOutputStream(out)) {
+            o.write(all.toString().getBytes("UTF-8"));
+        }
+    }
+
     // ---------- Notificaciones ----------
 
     private PendingIntent servicePi(String action, long id, int req) {
@@ -623,6 +714,10 @@ public class DownloadService extends Service {
     }
 
     private Notification baseNotification(String title, String text, int progress, int max, boolean indeterminate) {
+        return baseNotificationFor(curId(), title, text, progress, max, indeterminate);
+    }
+
+    private Notification baseNotificationFor(long id, String title, String text, int progress, int max, boolean indeterminate) {
         Intent open = new Intent(this, DownloadsActivity.class);
         PendingIntent pi = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Notification.Builder b = new Notification.Builder(this, CHANNEL)
@@ -634,22 +729,24 @@ public class DownloadService extends Service {
         if (text != null) b.setContentText(text);
         if (indeterminate) b.setProgress(0, 0, true);
         else if (max > 0) b.setProgress(max, progress, false);
-        long id = currentId;
         if (id >= 0) {
-            b.addAction(new Notification.Action.Builder(null, "Pausar", servicePi(ACT_PAUSE, id, 10)).build());
-            b.addAction(new Notification.Action.Builder(null, "Cancelar", servicePi(ACT_CANCEL, id, 11)).build());
+            b.addAction(new Notification.Action.Builder(null, "Pausar", servicePi(ACT_PAUSE, id, (int) (id * 2 + 10))).build());
+            b.addAction(new Notification.Action.Builder(null, "Cancelar", servicePi(ACT_CANCEL, id, (int) (id * 2 + 11))).build());
+            b.setGroup("descargas");
         }
         return b.build();
     }
 
     private void notifyFg(Notification n) {
-        nm.notify(FG_ID, n);
+        long id = curId();
+        nm.notify(id >= 0 ? (int) (5000 + id) : FG_ID, n);
     }
 
     private void showProgress(Db.Item it, long done, long total) {
         long now = System.currentTimeMillis();
-        if (now - lastNotify < 1000) return;
-        lastNotify = now;
+        Long last = lastNotifyTl.get();
+        if (last != null && now - last < 1000) return;
+        lastNotifyTl.set(now);
         String text;
         int max = 1000, prog = 0;
         if (it.kind == Db.KIND_HLS) {
