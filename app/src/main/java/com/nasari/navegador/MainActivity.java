@@ -1575,16 +1575,16 @@ public class MainActivity extends Activity {
                     if (t.videos.containsKey(url) && !chosen.equals(url)) t.videos.put(chosen, t.videos.get(url));
                     String audioUrl = null;
                     if (!tracks.isEmpty()) {
-                        String group = variantGroup.containsKey(chosen) ? variantGroup.get(chosen) : bestGroup[0];
+                        String agroup = variantGroup.containsKey(chosen) ? variantGroup.get(chosen) : bestGroup[0];
                         View ls = langGroup.findViewById(langGroup.getCheckedRadioButtonId());
                         String wanted = ls != null && ls.getTag() != null ? ls.getTag().toString() : null;
                         if (wanted != null) {
                             for (Hls.AudioTrack tr : tracks) {
-                                if (group != null && !group.equals(tr.group)) continue;
+                                if (agroup != null && !agroup.equals(tr.group)) continue;
                                 if (wanted.equals(tr.label())) { audioUrl = tr.url; break; }
                             }
                         }
-                        if (audioUrl == null) audioUrl = Hls.audioFor(tracks, group);
+                        if (audioUrl == null) audioUrl = Hls.audioFor(tracks, agroup);
                     }
                     enqueue(t, chosen, n, hls && convert.isChecked(), audio, audioUrl);
                     toast("Descargando. Puedes seguir navegando o cerrar la app.");
