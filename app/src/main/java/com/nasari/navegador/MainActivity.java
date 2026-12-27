@@ -1763,6 +1763,13 @@ public class MainActivity extends Activity {
         if (quality.getCheckedRadioButtonId() == -1) quality.check(quality.getChildAt(0).getId());
         outer.addView(quality);
 
+        Button more = ui.flatButton(dc, "↓ Deslizar la página para cargar más mosaicos", ui.accentText);
+        more.setOnClickListener(v -> {
+            holder[0].dismiss();
+            autoScrollTiles(t);
+        });
+        outer.addView(more, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44)));
+
         ScrollView scroll = new ScrollView(dc);
         final LinearLayout list = new LinearLayout(dc);
         list.setOrientation(LinearLayout.VERTICAL);
@@ -1879,6 +1886,52 @@ public class MainActivity extends Activity {
             "(function(){try{document.querySelectorAll('video').forEach(function(v){v.muted=true;var r=v.play();if(r&&r.catch)r.catch(function(){});});"
             + "var b=document.querySelector('.vjs-big-play-button,.jw-icon-display,.plyr__control--overlaid,.ytp-large-play-button,[aria-label*=\"Play\"],[aria-label*=\"Reproducir\"],button[class*=play],div[class*=play-button]');"
             + "if(b)b.click();}catch(e){}})();";
+
+    /** Desliza la página hacia abajo solo, hasta que ya no carguen más mosaicos, y abre la lista. */
+    private void autoScrollTiles(final Tab t) {
+        if (autoRunning) {
+            toast("Espera a que termine la descarga uno por uno");
+            return;
+        }
+        autoRunning = true;
+        autoStop = false;
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        showAutoBar();
+        final int[] still = {0}, rounds = {0};
+        final long[] lastH = {-1}, lastN = {-1};
+        final Runnable[] tick = new Runnable[1];
+        tick[0] = () -> {
+            if (autoStop || still[0] >= 4 || rounds[0] >= 400) {
+                autoRunning = false;
+                autoBar.setVisibility(View.GONE);
+                getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                showPages(t);
+                return;
+            }
+            rounds[0]++;
+            t.web.evaluateJavascript("(function(){var e=document.scrollingElement||document.documentElement;"
+                    + "window.scrollTo(0,e.scrollHeight);window.dispatchEvent(new Event('scroll'));"
+                    + "var n=0;document.querySelectorAll('a[href]').forEach(function(a){if(a.querySelector('img,video[poster]'))n++;});"
+                    + "return e.scrollHeight+','+n;})()", v -> {
+                long h = -1, n = -1;
+                try {
+                    String[] p = v.replace("\"", "").split(",");
+                    h = Long.parseLong(p[0].trim());
+                    n = Long.parseLong(p[1].trim());
+                } catch (Exception ignored) {
+                }
+                if (h == lastH[0] && n == lastN[0]) still[0]++;
+                else still[0] = 0;
+                lastH[0] = h;
+                lastN[0] = n;
+                autoText.setText("Deslizando para cargar más… " + (n >= 0 ? n + " mosaicos" : "")
+                        + (still[0] > 0 ? " · revisando si hay más" : ""));
+                autoH.postDelayed(tick[0], 1800);
+            });
+        };
+        toast("Deslizando la página. Toca Detener cuando quieras ver la lista.");
+        tick[0].run();
+    }
 
     // ---------- Piloto automático: hace lo mismo que la descarga a mano, un video a la vez ----------
     private boolean autoRunning, autoStop;
