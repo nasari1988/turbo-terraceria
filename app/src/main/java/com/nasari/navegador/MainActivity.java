@@ -165,6 +165,19 @@ public class MainActivity extends Activity {
         super.onStop();
         crawlHandler.removeCallbacks(crawlWatch);
         if (crawling) crawlCancel = true;
+        try {
+            boolean any = false;
+            for (Db.Item it : Db.get(this).needsBrowser()) {
+                if (it.kind == Db.KIND_PAGE && !Prefs.get(this).getBoolean("navtry:" + it.id, false)
+                        && !Prefs.get(this).getBoolean("srvtry:" + it.id, false)) {
+                    Prefs.get(this).edit().putBoolean("srvtry:" + it.id, true).apply();
+                    Db.get(this).setStatus(it.id, Db.QUEUED, null);
+                    any = true;
+                }
+            }
+            if (any) DownloadService.kick(this);
+        } catch (Exception ignored) {
+        }
         saveTabs();
         CookieManager.getInstance().flush();
     }
@@ -1889,11 +1902,14 @@ public class MainActivity extends Activity {
             String name = Storage.safeName(pt.title != null && !pt.title.isEmpty() ? pt.title : "video " + n);
             long id = Db.get(this).add(pt.url, pt.url, ua, name, Db.KIND_PAGE, convert, false, null, null, maxH);
             if (folderForNext != null) Db.get(this).setFolder(id, folderForNext);
+            Db.get(this).setStatus(id, Db.NEEDS_BROWSER, "En espera: se revisará con la página abierta");
         }
-        DownloadService.kick(this);
+        crawlStoppedByUser = false;
+        if (!crawling) browserCheck(Db.get(this).needsBrowser());
         ui.dialog(this).setTitle("Descarga masiva")
-                .setMessage(n + " páginas enviadas a Descargas.\n\nNavNas busca el video de cada una y lo descarga, aunque apagues la pantalla. "
-                        + "Si alguna página esconde el video, se revisará con la app abierta.")
+                .setMessage(n + " páginas enviadas a Descargas.\n\nNavNas abre cada página por dentro, toma el video y lo descarga. "
+                        + "Deja la app abierta mientras revisa; la pantalla no se apaga sola. "
+                        + "Si sales de la app, las que falten se siguen buscando en segundo plano.")
                 .setPositiveButton("Ver descargas", (d, w) -> startActivity(new Intent(this, DownloadsActivity.class)))
                 .setNegativeButton("Seguir navegando", null).show();
     }
@@ -1982,14 +1998,22 @@ public class MainActivity extends Activity {
             synchronized (found) {
                 cands = new ArrayList<>(found);
             }
-            if (crawlText != null) crawlText.setText("Comprobando el video " + (idx[0] + 1) + " de " + pages.size() + "…");
-            new Thread(() -> {
-                // Probar cada enlace encontrado y quedarse con el que de verdad entrega el video
-                final String pick = cands.isEmpty() ? null : DownloadService.pickValid(cands, it.url, it.ua);
-                final String why = DownloadService.lastWhy.get();
+            {
+                String p0 = null;
+                for (String u : cands) if (u.toLowerCase(Locale.ROOT).contains("master") && u.toLowerCase(Locale.ROOT).contains(".m3u8")) { p0 = u; break; }
+                if (p0 == null) for (String u : cands) if (u.toLowerCase(Locale.ROOT).contains(".m3u8")) { p0 = u; break; }
+                if (p0 == null) for (String u : cands) { p0 = u; break; }
+                final String pick = p0;
+                final String why = null;
                 h.post(() -> {
                     if (pick != null) {
                         Prefs.get(this).edit().putBoolean("navtry:" + it.id, true).apply();
+                        String cua = crawlWeb.getSettings().getUserAgentString();
+                        if (cua != null) {
+                            android.content.ContentValues cv = new android.content.ContentValues();
+                            cv.put("ua", cua);
+                            Db.get(this).update(it.id, cv);
+                        }
                         Db.get(this).resolved(it.id, pick, pick.toLowerCase(Locale.ROOT).contains(".m3u8") ? Db.KIND_HLS : Db.KIND_FILE);
                         DownloadService.kick(this);
                         ok[0]++;
@@ -2003,7 +2027,7 @@ public class MainActivity extends Activity {
                     idx[0]++;
                     next[0].run();
                 });
-            }).start();
+            }
         };
 
         next[0] = () -> {

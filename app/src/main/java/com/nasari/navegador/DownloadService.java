@@ -798,8 +798,11 @@ public class DownloadService extends Service {
                 } catch (Exception ignored) {
                 }
                 boolean html = head.contains("<html") || head.contains("<!doctype") || head.contains("<head") || head.contains("access denied") || head.contains("forbidden");
+                String peek = head.replaceAll("[^\\x20-\\x7e]+", " ").replaceAll("\\s+", " ").trim();
+                if (peek.length() > 160) peek = peek.substring(0, 160);
                 throw new BadContent("El servidor no entregó el video (" + Ui.size(part.length())
-                        + (html ? ", mandó una página web" : "") + ")");
+                        + (html ? ", mandó una página web" : "") + ")\nEnlace: " + it.url
+                        + (peek.isEmpty() ? "" : "\nRecibido: " + peek));
             }
         }
         String base = Prefs.bool(this, "nombre_carpeta", true)
