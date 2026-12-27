@@ -1840,7 +1840,14 @@ public class MainActivity extends Activity {
             for (PageTile pt : tiles) if (pt.selected) chosen.add(pt);
             holder[0].dismiss();
             final int fmax = maxH;
-            askFolder(() -> enqueuePages(t, chosen, fmax));
+            ui.dialog(this).setTitle("¿Cómo descargar " + chosen.size() + "?")
+                    .setItems(new String[]{
+                            "Uno por uno en pantalla (como a mano): abre cada video, lo baja, espera a que termine y pasa al siguiente",
+                            "Todos en segundo plano (más rápido)"}, (d, w) -> {
+                        if (w == 0) askFolder(() -> startAutopilot(t, chosen, fmax));
+                        else askFolder(() -> enqueuePages(t, chosen, fmax));
+                    })
+                    .setNegativeButton("Cancelar", null).show();
         });
         t.web.evaluateJavascript(TILES_JS, value -> {
             try {
@@ -1872,6 +1879,142 @@ public class MainActivity extends Activity {
             "(function(){try{document.querySelectorAll('video').forEach(function(v){v.muted=true;var r=v.play();if(r&&r.catch)r.catch(function(){});});"
             + "var b=document.querySelector('.vjs-big-play-button,.jw-icon-display,.plyr__control--overlaid,.ytp-large-play-button,[aria-label*=\"Play\"],[aria-label*=\"Reproducir\"],button[class*=play],div[class*=play-button]');"
             + "if(b)b.click();}catch(e){}})();";
+
+    // ---------- Piloto automático: hace lo mismo que la descarga a mano, un video a la vez ----------
+    private boolean autoRunning, autoStop;
+    private LinearLayout autoBar;
+    private TextView autoText;
+    private final android.os.Handler autoH = new android.os.Handler(android.os.Looper.getMainLooper());
+
+    private void showAutoBar() {
+        if (autoBar == null) {
+            autoBar = new LinearLayout(this);
+            autoBar.setGravity(Gravity.CENTER_VERTICAL);
+            autoBar.setPadding(dp(16), dp(6), dp(8), dp(6));
+            autoBar.setBackground(Ui.round(ui.text, dp(24)));
+            autoBar.setElevation(dp(6));
+            autoText = ui.label(this, "", 13, ui.bg);
+            autoBar.addView(autoText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            Button stop = ui.flatButton(this, "Detener", ui.bg);
+            stop.setOnClickListener(v -> {
+                autoStop = true;
+                autoText.setText("Deteniendo…");
+            });
+            autoBar.addView(stop, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)));
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.gravity = Gravity.BOTTOM;
+            lp.setMargins(dp(16), 0, dp(16), dp(160));
+            ((FrameLayout) mainLayout.getParent()).addView(autoBar, lp);
+        }
+        autoBar.setVisibility(View.VISIBLE);
+        autoBar.bringToFront();
+    }
+
+    private void startAutopilot(final Tab t, final List<PageTile> pages, final int maxH) {
+        if (pages.isEmpty()) return;
+        if (autoRunning) {
+            toast("Ya hay una descarga uno por uno en curso");
+            return;
+        }
+        autoRunning = true;
+        autoStop = false;
+        final String listUrl = t.pageUrl;
+        final String folder = folderForNext;
+        final boolean convert = Prefs.bool(this, Prefs.CONVERT_MP4, true);
+        final int[] idx = {0}, ok = {0};
+        final List<String> missing = new ArrayList<>();
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        showAutoBar();
+        final Runnable[] step = new Runnable[1];
+
+        final Runnable end = () -> {
+            autoRunning = false;
+            if (autoBar != null) autoBar.setVisibility(View.GONE);
+            getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            if (listUrl != null && listUrl.startsWith("http")) t.web.loadUrl(listUrl);
+            String msg = ok[0] + " de " + pages.size() + " videos descargados uno por uno.";
+            if (!missing.isEmpty()) msg += "\n\nNo se pudieron:\n• " + android.text.TextUtils.join("\n• ", missing);
+            if (autoStop) msg = "Detenido.\n\n" + msg;
+            ui.dialog(this).setTitle("Descarga uno por uno").setMessage(msg)
+                    .setPositiveButton("Ver descargas", (d, w) -> startActivity(new Intent(this, DownloadsActivity.class)))
+                    .setNegativeButton("Cerrar", null).show();
+        };
+
+        step[0] = () -> {
+            if (autoStop || idx[0] >= pages.size()) { end.run(); return; }
+            final int my = idx[0];
+            final PageTile pt = pages.get(my);
+            final String label = pt.title != null && !pt.title.isEmpty() ? pt.title : "video " + (my + 1);
+            autoText.setText((my + 1) + " de " + pages.size() + " · abriendo el video…");
+            if (current != t) select(t);
+            t.videos.clear();
+            t.infos.clear();
+            t.web.loadUrl(pt.url);
+            final long start = System.currentTimeMillis();
+            final long[] firstHit = {0};
+            final Runnable[] look = new Runnable[1];
+            look[0] = () -> {
+                if (autoStop) { end.run(); return; }
+                long now = System.currentTimeMillis();
+                String pick = null;
+                boolean anyPlaying = false;
+                synchronized (t.infos) {
+                    for (Preview.Info in : t.infos.values()) if (in.playing) anyPlaying = true;
+                    for (Preview.Info in : t.infos.values()) {
+                        if (anyPlaying && !in.playing) continue;
+                        String l = in.url.toLowerCase(Locale.ROOT);
+                        if (l.contains(".mpd")) continue;
+                        if (l.contains(".m3u8") && l.contains("master")) { pick = in.url; break; }
+                    }
+                    if (pick == null) for (Preview.Info in : t.infos.values()) {
+                        if (anyPlaying && !in.playing) continue;
+                        if (in.url.toLowerCase(Locale.ROOT).contains(".m3u8")) { pick = in.url; break; }
+                    }
+                    if (pick == null) for (Preview.Info in : t.infos.values()) {
+                        if (anyPlaying && !in.playing) continue;
+                        if (!in.url.toLowerCase(Locale.ROOT).contains(".mpd")) { pick = in.url; break; }
+                    }
+                }
+                if (pick != null && firstHit[0] == 0) firstHit[0] = now;
+                // Esperar un poco después de ver el primer video, por si el bueno aparece después (anuncios, avances).
+                boolean settled = pick != null && (anyPlaying ? now - firstHit[0] > 2500 : now - firstHit[0] > 5000);
+                if (settled) {
+                    String referer = t.videos.containsKey(pick) ? t.videos.get(pick) : pt.url;
+                    boolean hls = pick.toLowerCase(Locale.ROOT).contains(".m3u8");
+                    final long id = Db.get(this).add(pick, referer, t.web.getSettings().getUserAgentString(),
+                            Storage.safeName(label), hls ? Db.KIND_HLS : Db.KIND_FILE, convert, false, null, null, maxH);
+                    if (folder != null) Db.get(this).setFolder(id, folder);
+                    DownloadService.kick(this);
+                    t.web.evaluateJavascript("document.querySelectorAll('video').forEach(function(v){try{v.pause()}catch(e){}})", null);
+                    final Runnable[] wait = new Runnable[1];
+                    wait[0] = () -> {
+                        Db.Item it = Db.get(this).item(id);
+                        if (it == null) { missing.add(label + " (se quitó de Descargas)"); idx[0]++; step[0].run(); return; }
+                        if (it.status == Db.DONE) { ok[0]++; idx[0]++; autoH.postDelayed(step[0], 1200); return; }
+                        if (it.status == Db.FAILED) { missing.add(label + ": " + (it.error != null ? it.error : "falló")); idx[0]++; autoH.postDelayed(step[0], 1200); return; }
+                        String pr = it.total > 0 ? (int) (100 * it.done / Math.max(1, it.total)) + "%"
+                                : (it.segTotal > 0 ? (int) (100L * it.segDone / it.segTotal) + "%" : Ui.size(it.done));
+                        autoText.setText((my + 1) + " de " + pages.size() + " · descargando " + pr + (autoStop ? " · se detiene al terminar este" : ""));
+                        autoH.postDelayed(wait[0], 1500);
+                    };
+                    autoH.postDelayed(wait[0], 1500);
+                    return;
+                }
+                if (now - start > 30000) {
+                    missing.add(label + ": no encontré el video");
+                    idx[0]++;
+                    step[0].run();
+                    return;
+                }
+                long secs = (now - start) / 1000;
+                autoText.setText((my + 1) + " de " + pages.size() + " · buscando el video (" + secs + " s)…");
+                if (secs % 4 == 2) t.web.evaluateJavascript(CRAWL_PLAY_JS, null);
+                autoH.postDelayed(look[0], 1000);
+            };
+            autoH.postDelayed(look[0], 2500);
+        };
+        step[0].run();
+    }
 
     /** Manda cada página a Descargas; el servicio busca el video aunque la pantalla esté apagada. */
     private void enqueuePages(Tab t, List<PageTile> pages, int maxH) {
