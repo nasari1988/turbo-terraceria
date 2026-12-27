@@ -644,7 +644,9 @@ public class DownloadService extends Service {
     }
 
     private void finish(Db.Item it, File part, String ext, String mime, boolean ts, File audioPart) throws Exception {
-        String base = Storage.safeName(it.name).replaceAll("(?i)\\.(mp4|m4v|webm|mkv|mov|3gp|flv|avi|ts|m4a|mp3|jpg|jpeg|png|webp|gif|avif)$", "");
+        String base = Prefs.bool(this, "nombre_carpeta", true)
+                ? Storage.nextSequentialBase(this, it.folder)
+                : Storage.safeName(it.name).replaceAll("(?i)\\.(mp4|m4v|webm|mkv|mov|3gp|flv|avi|ts|m4a|mp3|jpg|jpeg|png|webp|gif|avif)$", "");
         File toPublish = part;
         String name = base + ext;
         String outMime = mime;

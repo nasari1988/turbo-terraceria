@@ -34,6 +34,34 @@ public final class Storage {
         }
     }
 
+    /** Nombre de la carpeta para numerar archivos (p. ej. "futbol"). */
+    public static String folderBaseName(Context ctx, String folder) {
+        String tree = folder == null ? Prefs.get(ctx).getString(Prefs.FOLDER_TREE, null)
+                : (MEDIASTORE.equals(folder) ? null : folder);
+        if (tree == null) return DEFAULT_SUBFOLDER;
+        try {
+            Uri treeUri = Uri.parse(tree);
+            Uri doc = DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getTreeDocumentId(treeUri));
+            try (android.database.Cursor c = ctx.getContentResolver().query(doc,
+                    new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null)) {
+                if (c != null && c.moveToFirst() && c.getString(0) != null) return c.getString(0);
+            }
+        } catch (Exception ignored) {
+        }
+        String n = treeName(Uri.parse(tree));
+        int i = n.lastIndexOf('›');
+        return (i >= 0 ? n.substring(i + 1) : n).trim();
+    }
+
+    /** Siguiente nombre numerado de la carpeta: futbol_0001, futbol_0002… (un contador por carpeta). */
+    public static synchronized String nextSequentialBase(Context ctx, String folder) {
+        String key = folder == null ? String.valueOf(Prefs.get(ctx).getString(Prefs.FOLDER_TREE, MEDIASTORE)) : folder;
+        String base = safeName(folderBaseName(ctx, folder)).replace(' ', '_');
+        int n = Prefs.get(ctx).getInt("contador:" + key, 0) + 1;
+        Prefs.get(ctx).edit().putInt("contador:" + key, n).commit();
+        return base + "_" + String.format(java.util.Locale.US, "%04d", n);
+    }
+
     /** Carpetas usadas antes, más recientes primero: {uri, nombre}. */
     public static java.util.List<String[]> recentFolders(Context ctx) {
         java.util.List<String[]> out = new java.util.ArrayList<>();

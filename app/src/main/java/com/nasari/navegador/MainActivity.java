@@ -1073,10 +1073,16 @@ public class MainActivity extends Activity {
         for (String[] r : recents) labels.add(r[1] + (r[0].equals(currentTree) ? "  (actual)" : ""));
         labels.add("Elegir otra carpeta…");
         Context dc = ui.dialogContext(this);
+        final CheckBox numbered = new CheckBox(dc);
+        numbered.setText("Nombrar como la carpeta: carpeta_0001, carpeta_0002…");
+        numbered.setChecked(Prefs.bool(this, "nombre_carpeta", true));
+        numbered.setOnCheckedChangeListener((b, on) -> Prefs.get(this).edit().putBoolean("nombre_carpeta", on).apply());
         final CheckBox always = new CheckBox(dc);
         always.setText("Usar siempre la que elija y no volver a preguntar");
         LinearLayout box = new LinearLayout(dc);
+        box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(4), dp(20), 0);
+        box.addView(numbered);
         box.addView(always);
         final java.util.function.Consumer<String> run = folder -> {
             if (always.isChecked()) {
