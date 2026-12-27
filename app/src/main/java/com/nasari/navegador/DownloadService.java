@@ -42,6 +42,13 @@ public class DownloadService extends Service {
     private static final int FG_ID = 1;
     private static final int MAX_RETRIES = 25;
 
+    /** El servidor entregó algo que no es video (página de error, archivo vacío…). */
+    private static class BadContent extends Exception {
+        BadContent(String m) {
+            super(m);
+        }
+    }
+
     private static class Stopped extends Exception {
         final boolean cancel;
 
@@ -280,6 +287,27 @@ public class DownloadService extends Service {
                 }
                 finish(it, part, ext, mime, ts, audioPart);
                 retries.remove(it.id);
+            } catch (BadContent bc) {
+                deletePartials(it.id);
+                retries.remove(it.id);
+                boolean browserTried = Prefs.get(this).getBoolean("navtry:" + it.id, false);
+                if (browserTried) {
+                    fail(it, bc.getMessage() + ". Tampoco funcionó con la página abierta: puede ser un video protegido. Prueba la grabación de pantalla.");
+                } else if (it.page != null && it.page.startsWith("http") && !it.page.equals(it.url)) {
+                    // Probar de nuevo desde la página, con el navegador oculto (como si la abrieras tú).
+                    ContentValues v = new ContentValues();
+                    v.put("url", it.page);
+                    v.put("kind", Db.KIND_PAGE);
+                    v.put("status", Db.NEEDS_BROWSER);
+                    v.put("error", bc.getMessage() + ". Se volverá a intentar con la página abierta en NavNas.");
+                    v.put("seg_done", 0);
+                    v.put("aseg_done", 0);
+                    v.put("done", 0);
+                    v.putNull("audio_url");
+                    db.update(it.id, v);
+                } else {
+                    fail(it, bc.getMessage());
+                }
             } catch (Stopped s) {
                 if (s.cancel) {
                     deletePartials(it.id);
@@ -644,6 +672,22 @@ public class DownloadService extends Service {
     }
 
     private void finish(Db.Item it, File part, String ext, String mime, boolean ts, File audioPart) throws Exception {
+        if (mime == null || !mime.startsWith("image/")) {
+            Remuxer.Probe chk = Remuxer.probe(part);
+            boolean audioOnlyOk = audioPart != null || it.audio;
+            if (part.length() < 20 * 1024 || (!chk.ok() && !(audioOnlyOk && chk.audioMime != null))) {
+                String head = "";
+                try (java.io.FileInputStream fi = new java.io.FileInputStream(part)) {
+                    byte[] b = new byte[(int) Math.min(512, part.length())];
+                    int n = fi.read(b);
+                    if (n > 0) head = new String(b, 0, n, "ISO-8859-1").toLowerCase(Locale.ROOT);
+                } catch (Exception ignored) {
+                }
+                boolean html = head.contains("<html") || head.contains("<!doctype") || head.contains("<head") || head.contains("access denied") || head.contains("forbidden");
+                throw new BadContent("El servidor no entregó el video (" + Ui.size(part.length())
+                        + (html ? ", mandó una página web" : "") + ")");
+            }
+        }
         String base = Prefs.bool(this, "nombre_carpeta", true)
                 ? Storage.nextSequentialBase(this, it.folder)
                 : Storage.safeName(it.name).replaceAll("(?i)\\.(mp4|m4v|webm|mkv|mov|3gp|flv|avi|ts|m4a|mp3|jpg|jpeg|png|webp|gif|avif)$", "");

@@ -1983,6 +1983,7 @@ public class MainActivity extends Activity {
                 if (pick == null) for (String u : found) { pick = u; break; }
             }
             if (pick != null) {
+                Prefs.get(this).edit().putBoolean("navtry:" + it.id, true).apply();
                 Db.get(this).resolved(it.id, pick, pick.toLowerCase(Locale.ROOT).contains(".m3u8") ? Db.KIND_HLS : Db.KIND_FILE);
                 DownloadService.kick(this);
                 ok[0]++;

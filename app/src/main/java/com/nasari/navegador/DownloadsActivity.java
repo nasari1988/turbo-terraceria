@@ -325,6 +325,14 @@ public class DownloadsActivity extends Activity {
             });
         }
         if (it.status == Db.DONE) {
+            labels.add("Descargar de nuevo (borra este archivo)");
+            actions.add(() -> {
+                Storage.delete(this, it.outUri);
+                Db.get(this).requeue(it);
+                DownloadService.kick(this);
+                Toast.makeText(this, "Se vuelve a descargar", Toast.LENGTH_SHORT).show();
+                reload();
+            });
             labels.add("Borrar archivo del teléfono");
             actions.add(() -> ui.dialog(this).setTitle("¿Borrar el archivo?")
                     .setMessage(it.name + "\n\nSe borra del teléfono y no se puede deshacer.")

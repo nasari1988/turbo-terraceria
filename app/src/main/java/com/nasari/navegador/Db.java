@@ -205,6 +205,23 @@ public class Db extends SQLiteOpenHelper {
         return out;
     }
 
+    /** Vuelve a poner en cola una descarga (desde su página si la tiene). */
+    public void requeue(Item it) {
+        ContentValues v = new ContentValues();
+        boolean fromPage = it.page != null && it.page.startsWith("http") && !it.page.equals(it.url);
+        v.put("url", fromPage ? it.page : it.url);
+        v.put("kind", fromPage ? KIND_PAGE : it.kind);
+        v.put("status", QUEUED);
+        v.putNull("error");
+        v.putNull("out_uri");
+        v.put("seg_done", 0);
+        v.put("aseg_done", 0);
+        v.put("done", 0);
+        v.put("total", 0);
+        v.putNull("audio_url");
+        update(it.id, v);
+    }
+
     /** Convierte una página ya revisada en la descarga del video que se encontró. */
     public void resolved(long id, String mediaUrl, int kind) {
         ContentValues v = new ContentValues();
