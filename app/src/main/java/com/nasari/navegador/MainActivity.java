@@ -1986,6 +1986,7 @@ public class MainActivity extends Activity {
             new Thread(() -> {
                 // Probar cada enlace encontrado y quedarse con el que de verdad entrega el video
                 final String pick = cands.isEmpty() ? null : DownloadService.pickValid(cands, it.url, it.ua);
+                final String why = DownloadService.lastWhy.get();
                 h.post(() -> {
                     if (pick != null) {
                         Prefs.get(this).edit().putBoolean("navtry:" + it.id, true).apply();
@@ -1995,7 +1996,8 @@ public class MainActivity extends Activity {
                     } else if (!crawlCancel) {
                         Db.get(this).setStatus(it.id, Db.FAILED, cands.isEmpty()
                                 ? "No encontré el video en esta página. Ábrela y descárgalo desde Medios."
-                                : "La página tiene " + cands.size() + " enlace(s) de video pero ninguno entregó el video completo. Puede estar protegido.");
+                                : "La página tiene " + cands.size() + " enlace(s) de video pero ninguno sirvió"
+                                        + (why != null ? ": " + why : "") + ".\nEnlace: " + cands.get(0));
                     }
                     checking[0] = false;
                     idx[0]++;

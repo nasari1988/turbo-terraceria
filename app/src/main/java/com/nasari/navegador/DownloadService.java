@@ -418,6 +418,7 @@ public class DownloadService extends Service {
      * videos que sí sirven se queda con el más grande. Devuelve null si ninguno sirve.
      */
     static String pickValid(java.util.List<String> cands, String referer, String ua) {
+        lastWhy.set(null);
         java.util.List<String> hls = new java.util.ArrayList<>(), files = new java.util.ArrayList<>();
         for (String u : cands) {
             if (u == null || u.matches(SEGMENT)) continue;
@@ -428,8 +429,10 @@ public class DownloadService extends Service {
         for (int i = 0; i < Math.min(6, hls.size()); i++) {
             try {
                 String t = Hls.text(hls.get(i), referer, ua);
-                if (t.trim().startsWith("#EXTM3U")) return hls.get(i);
-            } catch (Exception ignored) {
+                if (t.contains("#EXTM3U")) return hls.get(i);
+                lastWhy.set("la lista de video no es válida");
+            } catch (Exception e) {
+                lastWhy.set("la lista de video no abrió: " + e.getMessage());
             }
         }
         String best = null;
@@ -450,38 +453,57 @@ public class DownloadService extends Service {
         return (l.contains("master") || l.contains("playlist") ? 0 : 1) + (u.matches(WEAK) ? 2 : 0);
     }
 
-    /** Tamaño del video si el enlace entrega un video de verdad (más de 100 KB), si no 0. */
+    static final ThreadLocal<String> lastWhy = new ThreadLocal<>();
+
+    /**
+     * Tamaño aproximado si el enlace parece entregar el video; 0 solo si hay pruebas claras de que no:
+     * error del servidor, una página web o un archivo diminuto. En la duda se acepta (la revisión final
+     * del archivo ya bajado vuelve a comprobarlo).
+     */
     private static long mediaSize(String url, String referer, String ua) {
+        long r = probeOnce(url, referer, ua, true);
+        if (r < 0) r = probeOnce(url, referer, ua, false); // algunos servidores no aceptan pedir solo un pedazo
+        return Math.max(0, r);
+    }
+
+    /** -1 = el servidor rechazó la petición con rango (probar sin rango), 0 = no sirve, >0 = sirve. */
+    private static long probeOnce(String url, String referer, String ua, boolean range) {
         HttpURLConnection c = null;
         try {
             c = Hls.open(url, referer, ua);
-            c.setRequestProperty("Range", "bytes=0-4095");
+            if (range) c.setRequestProperty("Range", "bytes=0-4095");
             int code = c.getResponseCode();
-            if (code >= 400) return 0;
+            if (code >= 400) {
+                lastWhy.set("el servidor respondió " + code);
+                return range ? -1 : 0;
+            }
             String type = c.getContentType() == null ? "" : c.getContentType().toLowerCase(Locale.ROOT);
-            if (type.startsWith("text/") || type.contains("json") || type.contains("xml") || type.contains("javascript")) return 0;
             long total = -1;
             String cr = c.getHeaderField("Content-Range");
             if (cr != null && cr.contains("/")) {
                 try { total = Long.parseLong(cr.substring(cr.lastIndexOf('/') + 1).trim()); } catch (Exception ignored) { }
             }
             if (total < 0 && code == 200) total = c.getContentLengthLong();
-            byte[] head = new byte[16];
+            byte[] head = new byte[512];
             int n = 0;
             try (InputStream in = c.getInputStream()) {
-                int r;
-                while (n < head.length && (r = in.read(head, n, head.length - n)) > 0) n += r;
+                int rd;
+                while (n < head.length && (rd = in.read(head, n, head.length - n)) > 0) n += rd;
             }
-            boolean looksMedia = n >= 8 && ((head[4] == 'f' && head[5] == 't' && head[6] == 'y' && head[7] == 'p')
-                    || (head[0] == 0x1A && head[1] == 0x45 && head[2] == (byte) 0xDF && head[3] == (byte) 0xA3)
-                    || head[0] == 0x47 || (head[0] == 'F' && head[1] == 'L' && head[2] == 'V')
-                    || (head[4] == 'm' && head[5] == 'o' && head[6] == 'o' && head[7] == 'v')
-                    || (head[4] == 's' && head[5] == 't' && head[6] == 'y' && head[7] == 'p'));
-            if (!looksMedia) return 0;
-            if (total < 0) return 100 * 1024 + 1; // tamaño desconocido pero sí es video
-            return total > 100 * 1024 ? total : 0;
+            String txt = new String(head, 0, n, "ISO-8859-1").toLowerCase(Locale.ROOT);
+            boolean html = txt.contains("<html") || txt.contains("<!doctype") || txt.contains("<head") || txt.contains("<body");
+            if (html || type.startsWith("text/html")) {
+                lastWhy.set("mandó una página web (" + (total > 0 ? Ui.size(total) : "?") + ")");
+                return 0;
+            }
+            if (total > 0 && total < 100 * 1024) {
+                lastWhy.set("mandó un archivo de solo " + Ui.size(total) + " (" + (type.isEmpty() ? "sin tipo" : type) + ")");
+                return 0;
+            }
+            return total > 0 ? total : 100 * 1024 + 1;
         } catch (Exception e) {
-            return 0;
+            lastWhy.set("no se pudo conectar: " + e.getMessage());
+            return range ? -1 : 0;
         } finally {
             if (c != null) c.disconnect();
         }
