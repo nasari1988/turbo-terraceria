@@ -165,19 +165,6 @@ public class MainActivity extends Activity {
         super.onStop();
         crawlHandler.removeCallbacks(crawlWatch);
         if (crawling) crawlCancel = true;
-        try {
-            boolean any = false;
-            for (Db.Item it : Db.get(this).needsBrowser()) {
-                if (it.kind == Db.KIND_PAGE && !Prefs.get(this).getBoolean("navtry:" + it.id, false)
-                        && !Prefs.get(this).getBoolean("srvtry:" + it.id, false)) {
-                    Prefs.get(this).edit().putBoolean("srvtry:" + it.id, true).apply();
-                    Db.get(this).setStatus(it.id, Db.QUEUED, null);
-                    any = true;
-                }
-            }
-            if (any) DownloadService.kick(this);
-        } catch (Exception ignored) {
-        }
         saveTabs();
         CookieManager.getInstance().flush();
     }
@@ -1086,16 +1073,10 @@ public class MainActivity extends Activity {
         for (String[] r : recents) labels.add(r[1] + (r[0].equals(currentTree) ? "  (actual)" : ""));
         labels.add("Elegir otra carpeta…");
         Context dc = ui.dialogContext(this);
-        final CheckBox numbered = new CheckBox(dc);
-        numbered.setText("Nombrar como la carpeta: carpeta_0001, carpeta_0002…");
-        numbered.setChecked(Prefs.bool(this, "nombre_carpeta", true));
-        numbered.setOnCheckedChangeListener((b, on) -> Prefs.get(this).edit().putBoolean("nombre_carpeta", on).apply());
         final CheckBox always = new CheckBox(dc);
         always.setText("Usar siempre la que elija y no volver a preguntar");
         LinearLayout box = new LinearLayout(dc);
-        box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(4), dp(20), 0);
-        box.addView(numbered);
         box.addView(always);
         final java.util.function.Consumer<String> run = folder -> {
             if (always.isChecked()) {
@@ -1902,14 +1883,11 @@ public class MainActivity extends Activity {
             String name = Storage.safeName(pt.title != null && !pt.title.isEmpty() ? pt.title : "video " + n);
             long id = Db.get(this).add(pt.url, pt.url, ua, name, Db.KIND_PAGE, convert, false, null, null, maxH);
             if (folderForNext != null) Db.get(this).setFolder(id, folderForNext);
-            Db.get(this).setStatus(id, Db.NEEDS_BROWSER, "En espera: se revisará con la página abierta");
         }
-        crawlStoppedByUser = false;
-        if (!crawling) browserCheck(Db.get(this).needsBrowser());
+        DownloadService.kick(this);
         ui.dialog(this).setTitle("Descarga masiva")
-                .setMessage(n + " páginas enviadas a Descargas.\n\nNavNas abre cada página por dentro, toma el video y lo descarga. "
-                        + "Deja la app abierta mientras revisa; la pantalla no se apaga sola. "
-                        + "Si sales de la app, las que falten se siguen buscando en segundo plano.")
+                .setMessage(n + " páginas enviadas a Descargas.\n\nNavNas busca el video de cada una y lo descarga, aunque apagues la pantalla. "
+                        + "Si alguna página esconde el video, se revisará con la app abierta.")
                 .setPositiveButton("Ver descargas", (d, w) -> startActivity(new Intent(this, DownloadsActivity.class)))
                 .setNegativeButton("Seguir navegando", null).show();
     }
@@ -1989,45 +1967,24 @@ public class MainActivity extends Activity {
             }
         });
 
-        final boolean[] checking = {false};
         finishOne[0] = () -> {
-            if (idx[0] >= pages.size() || checking[0]) return;
-            checking[0] = true;
-            final Db.Item it = pages.get(idx[0]);
-            final List<String> cands;
+            if (idx[0] >= pages.size()) return;
+            Db.Item it = pages.get(idx[0]);
+            String pick = null;
             synchronized (found) {
-                cands = new ArrayList<>(found);
+                for (String u : found) if (u.toLowerCase(Locale.ROOT).contains("master") && u.toLowerCase(Locale.ROOT).contains(".m3u8")) { pick = u; break; }
+                if (pick == null) for (String u : found) if (u.toLowerCase(Locale.ROOT).contains(".m3u8")) { pick = u; break; }
+                if (pick == null) for (String u : found) { pick = u; break; }
             }
-            {
-                String p0 = null;
-                for (String u : cands) if (u.toLowerCase(Locale.ROOT).contains("master") && u.toLowerCase(Locale.ROOT).contains(".m3u8")) { p0 = u; break; }
-                if (p0 == null) for (String u : cands) if (u.toLowerCase(Locale.ROOT).contains(".m3u8")) { p0 = u; break; }
-                if (p0 == null) for (String u : cands) { p0 = u; break; }
-                final String pick = p0;
-                final String why = null;
-                h.post(() -> {
-                    if (pick != null) {
-                        Prefs.get(this).edit().putBoolean("navtry:" + it.id, true).apply();
-                        String cua = crawlWeb.getSettings().getUserAgentString();
-                        if (cua != null) {
-                            android.content.ContentValues cv = new android.content.ContentValues();
-                            cv.put("ua", cua);
-                            Db.get(this).update(it.id, cv);
-                        }
-                        Db.get(this).resolved(it.id, pick, pick.toLowerCase(Locale.ROOT).contains(".m3u8") ? Db.KIND_HLS : Db.KIND_FILE);
-                        DownloadService.kick(this);
-                        ok[0]++;
-                    } else if (!crawlCancel) {
-                        Db.get(this).setStatus(it.id, Db.FAILED, cands.isEmpty()
-                                ? "No encontré el video en esta página. Ábrela y descárgalo desde Medios."
-                                : "La página tiene " + cands.size() + " enlace(s) de video pero ninguno sirvió"
-                                        + (why != null ? ": " + why : "") + ".\nEnlace: " + cands.get(0));
-                    }
-                    checking[0] = false;
-                    idx[0]++;
-                    next[0].run();
-                });
+            if (pick != null) {
+                Db.get(this).resolved(it.id, pick, pick.toLowerCase(Locale.ROOT).contains(".m3u8") ? Db.KIND_HLS : Db.KIND_FILE);
+                DownloadService.kick(this);
+                ok[0]++;
+            } else if (!crawlCancel) {
+                Db.get(this).setStatus(it.id, Db.FAILED, "No encontré el video en esta página. Ábrela y descárgalo desde Medios.");
             }
+            idx[0]++;
+            h.post(next[0]);
         };
 
         next[0] = () -> {

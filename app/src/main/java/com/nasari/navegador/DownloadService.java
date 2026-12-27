@@ -42,13 +42,6 @@ public class DownloadService extends Service {
     private static final int FG_ID = 1;
     private static final int MAX_RETRIES = 25;
 
-    /** El servidor entregó algo que no es video (página de error, archivo vacío…). */
-    private static class BadContent extends Exception {
-        BadContent(String m) {
-            super(m);
-        }
-    }
-
     private static class Stopped extends Exception {
         final boolean cancel;
 
@@ -131,10 +124,7 @@ public class DownloadService extends Service {
             else db.setStatus(id, Db.PAUSED, null);
         } else if (ACT_RESUME.equals(action)) {
             retries.remove(id);
-            Prefs.get(this).edit().remove("navtry:" + id).apply();
-            Db.Item ri = db.item(id);
-            if (ri != null && ri.status == Db.FAILED) db.requeue(ri);
-            else db.setStatus(id, Db.QUEUED, null);
+            db.setStatus(id, Db.QUEUED, null);
         } else if (ACT_CANCEL.equals(action)) {
             if (busy.contains(id)) stops.put(id, 2);
             else {
@@ -255,23 +245,13 @@ public class DownloadService extends Service {
                 continue;
             }
             cur.set(it.id);
-            Integer pre = stops.remove(it.id);
-            if (pre != null && pre == 2) {
-                deletePartials(it.id);
-                db.delete(it.id);
-                cur.remove();
-                busy.remove(it.id);
-                continue;
-            }
+            stops.remove(it.id);
             if (it.kind == Db.KIND_PAGE) {
                 try {
                     resolvePage(it);
                 } catch (Exception e) {
                     db.setStatus(it.id, Db.NEEDS_BROWSER, "Se revisará con la página abierta en NavNas");
                 } finally {
-                    Integer st = stops.remove(it.id);
-                    if (st != null && st == 2) db.delete(it.id);
-                    else if (st != null && st == 1) db.setStatus(it.id, Db.PAUSED, null);
                     cur.remove();
                     busy.remove(it.id);
                     updateSummary();
@@ -300,27 +280,6 @@ public class DownloadService extends Service {
                 }
                 finish(it, part, ext, mime, ts, audioPart);
                 retries.remove(it.id);
-            } catch (BadContent bc) {
-                deletePartials(it.id);
-                retries.remove(it.id);
-                boolean browserTried = Prefs.get(this).getBoolean("navtry:" + it.id, false);
-                if (browserTried) {
-                    fail(it, bc.getMessage() + ". Tampoco funcionó con la página abierta: puede ser un video protegido. Prueba la grabación de pantalla.");
-                } else if (it.page != null && it.page.startsWith("http") && !it.page.equals(it.url)) {
-                    // Probar de nuevo desde la página, con el navegador oculto (como si la abrieras tú).
-                    ContentValues v = new ContentValues();
-                    v.put("url", it.page);
-                    v.put("kind", Db.KIND_PAGE);
-                    v.put("status", Db.NEEDS_BROWSER);
-                    v.put("error", bc.getMessage() + ". Se volverá a intentar con la página abierta en NavNas.");
-                    v.put("seg_done", 0);
-                    v.put("aseg_done", 0);
-                    v.put("done", 0);
-                    v.putNull("audio_url");
-                    db.update(it.id, v);
-                } else {
-                    fail(it, bc.getMessage());
-                }
             } catch (Stopped s) {
                 if (s.cancel) {
                     deletePartials(it.id);
@@ -395,8 +354,7 @@ public class DownloadService extends Service {
 
     private static java.util.List<String> findMedia(String html, String base) {
         java.util.List<String> out = new java.util.ArrayList<>();
-        String h = html.replace("\\/", "/").replace("\\u002F", "/").replace("\\u002f", "/").replace("&amp;", "&")
-                .replace("\\u0026", "&").replace("&#38;", "&").replace("&#x2F;", "/").replace("&#47;", "/");
+        String h = html.replace("\\/", "/").replace("\\u002F", "/").replace("\\u002f", "/").replace("&amp;", "&");
         java.util.regex.Matcher m = ABS_MEDIA.matcher(h);
         while (m.find()) if (!out.contains(m.group())) out.add(m.group());
         m = REL_MEDIA.matcher(h);
@@ -407,106 +365,6 @@ public class DownloadService extends Service {
         java.util.List<String> clean = new java.util.ArrayList<>();
         for (String u : out) if (!AdBlocker.isAd(u, 1)) clean.add(u);
         return clean;
-    }
-
-    private static final String SEGMENT = "(?i).*(/init[^/]*\\.mp4|\\.m4s|[/_-]seg(ment)?[-_]?\\d|[/_-]chunk[-_]?\\d|[/_-]frag(ment)?[-_]?\\d|/range/|[?&](range|bytes)=).*";
-    private static final String WEAK = "(?i).*(preview|thumb|sprite|trailer|teaser|poster|sample|hover|/ads?/).*";
-
-    /**
-     * Revisa cada enlace candidato antes de usarlo: pide los primeros bytes y mira qué manda el servidor.
-     * Descarta páginas de error, pedazos sueltos (init.mp4, segmentos) y clips de muestra; entre los
-     * videos que sí sirven se queda con el más grande. Devuelve null si ninguno sirve.
-     */
-    static String pickValid(java.util.List<String> cands, String referer, String ua) {
-        lastWhy.set(null);
-        java.util.List<String> hls = new java.util.ArrayList<>(), files = new java.util.ArrayList<>();
-        for (String u : cands) {
-            if (u == null || u.matches(SEGMENT)) continue;
-            if (u.toLowerCase(Locale.ROOT).contains(".m3u8")) hls.add(u);
-            else files.add(u);
-        }
-        java.util.Collections.sort(hls, (a, b) -> Integer.compare(rank(a), rank(b)));
-        for (int i = 0; i < Math.min(6, hls.size()); i++) {
-            try {
-                String t = Hls.text(hls.get(i), referer, ua);
-                if (t.contains("#EXTM3U")) return hls.get(i);
-                lastWhy.set("la lista de video no es válida");
-            } catch (Exception e) {
-                lastWhy.set("la lista de video no abrió: " + e.getMessage());
-            }
-        }
-        String best = null;
-        long bestLen = 0;
-        for (int i = 0; i < Math.min(8, files.size()); i++) {
-            long len = mediaSize(files.get(i), referer, ua);
-            if (files.get(i).matches(WEAK)) len = len / 4; // un clip de muestra solo gana si no hay otro
-            if (len > bestLen) {
-                bestLen = len;
-                best = files.get(i);
-            }
-        }
-        return best;
-    }
-
-    private static int rank(String u) {
-        String l = u.toLowerCase(Locale.ROOT);
-        return (l.contains("master") || l.contains("playlist") ? 0 : 1) + (u.matches(WEAK) ? 2 : 0);
-    }
-
-    static final ThreadLocal<String> lastWhy = new ThreadLocal<>();
-
-    /**
-     * Tamaño aproximado si el enlace parece entregar el video; 0 solo si hay pruebas claras de que no:
-     * error del servidor, una página web o un archivo diminuto. En la duda se acepta (la revisión final
-     * del archivo ya bajado vuelve a comprobarlo).
-     */
-    private static long mediaSize(String url, String referer, String ua) {
-        long r = probeOnce(url, referer, ua, true);
-        if (r < 0) r = probeOnce(url, referer, ua, false); // algunos servidores no aceptan pedir solo un pedazo
-        return Math.max(0, r);
-    }
-
-    /** -1 = el servidor rechazó la petición con rango (probar sin rango), 0 = no sirve, >0 = sirve. */
-    private static long probeOnce(String url, String referer, String ua, boolean range) {
-        HttpURLConnection c = null;
-        try {
-            c = Hls.open(url, referer, ua);
-            if (range) c.setRequestProperty("Range", "bytes=0-4095");
-            int code = c.getResponseCode();
-            if (code >= 400) {
-                lastWhy.set("el servidor respondió " + code);
-                return range ? -1 : 0;
-            }
-            String type = c.getContentType() == null ? "" : c.getContentType().toLowerCase(Locale.ROOT);
-            long total = -1;
-            String cr = c.getHeaderField("Content-Range");
-            if (cr != null && cr.contains("/")) {
-                try { total = Long.parseLong(cr.substring(cr.lastIndexOf('/') + 1).trim()); } catch (Exception ignored) { }
-            }
-            if (total < 0 && code == 200) total = c.getContentLengthLong();
-            byte[] head = new byte[512];
-            int n = 0;
-            try (InputStream in = c.getInputStream()) {
-                int rd;
-                while (n < head.length && (rd = in.read(head, n, head.length - n)) > 0) n += rd;
-            }
-            String txt = new String(head, 0, n, "ISO-8859-1").toLowerCase(Locale.ROOT);
-            boolean html = txt.contains("<html") || txt.contains("<!doctype") || txt.contains("<head") || txt.contains("<body");
-            if (html || type.startsWith("text/html")) {
-                lastWhy.set("mandó una página web (" + (total > 0 ? Ui.size(total) : "?") + ")");
-                return 0;
-            }
-            if (total > 0 && total < 100 * 1024) {
-                lastWhy.set("mandó un archivo de solo " + Ui.size(total) + " (" + (type.isEmpty() ? "sin tipo" : type) + ")");
-                return 0;
-            }
-            return total > 0 ? total : 100 * 1024 + 1;
-        } catch (Exception e) {
-            lastWhy.set("no se pudo conectar: " + e.getMessage());
-            return range ? -1 : 0;
-        } finally {
-            if (c != null) c.disconnect();
-        }
     }
 
     private static String bestMedia(java.util.List<String> c) {
@@ -537,7 +395,7 @@ public class DownloadService extends Service {
                 }
             }
         }
-        String pick = pickValid(found, it.url, it.ua);
+        String pick = bestMedia(found);
         if (pick == null) {
             db.setStatus(it.id, Db.NEEDS_BROWSER, "Se revisará con la página abierta en NavNas");
             return;
@@ -786,28 +644,7 @@ public class DownloadService extends Service {
     }
 
     private void finish(Db.Item it, File part, String ext, String mime, boolean ts, File audioPart) throws Exception {
-        if (mime == null || !mime.startsWith("image/")) {
-            Remuxer.Probe chk = Remuxer.probe(part);
-            boolean audioOnlyOk = audioPart != null || it.audio;
-            if (part.length() < 20 * 1024 || (!chk.ok() && !(audioOnlyOk && chk.audioMime != null))) {
-                String head = "";
-                try (java.io.FileInputStream fi = new java.io.FileInputStream(part)) {
-                    byte[] b = new byte[(int) Math.min(512, part.length())];
-                    int n = fi.read(b);
-                    if (n > 0) head = new String(b, 0, n, "ISO-8859-1").toLowerCase(Locale.ROOT);
-                } catch (Exception ignored) {
-                }
-                boolean html = head.contains("<html") || head.contains("<!doctype") || head.contains("<head") || head.contains("access denied") || head.contains("forbidden");
-                String peek = head.replaceAll("[^\\x20-\\x7e]+", " ").replaceAll("\\s+", " ").trim();
-                if (peek.length() > 160) peek = peek.substring(0, 160);
-                throw new BadContent("El servidor no entregó el video (" + Ui.size(part.length())
-                        + (html ? ", mandó una página web" : "") + ")\nEnlace: " + it.url
-                        + (peek.isEmpty() ? "" : "\nRecibido: " + peek));
-            }
-        }
-        String base = Prefs.bool(this, "nombre_carpeta", true)
-                ? Storage.nextSequentialBase(this, it.folder)
-                : Storage.safeName(it.name).replaceAll("(?i)\\.(mp4|m4v|webm|mkv|mov|3gp|flv|avi|ts|m4a|mp3|jpg|jpeg|png|webp|gif|avif)$", "");
+        String base = Storage.safeName(it.name).replaceAll("(?i)\\.(mp4|m4v|webm|mkv|mov|3gp|flv|avi|ts|m4a|mp3|jpg|jpeg|png|webp|gif|avif)$", "");
         File toPublish = part;
         String name = base + ext;
         String outMime = mime;

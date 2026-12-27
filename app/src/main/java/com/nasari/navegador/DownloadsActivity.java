@@ -53,7 +53,7 @@ public class DownloadsActivity extends Activity {
         root.setFitsSystemWindows(true);
 
         LinearLayout bar = ui.topBar(this, "Descargas");
-        Button clear = ui.flatButton(this, "Limpiar", ui.accentText);
+        Button clear = ui.flatButton(this, "Borrar lista", ui.accentText);
         clear.setOnClickListener(v -> confirmClear());
         bar.addView(clear, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 48)));
         root.addView(bar);
@@ -62,45 +62,6 @@ public class DownloadsActivity extends Activity {
                 + (Prefs.bool(this, Prefs.WIFI_ONLY, false) ? " · Solo con Wi‑Fi" : ""), 12, ui.muted);
         folder.setPadding(Ui.dp(this, 16), Ui.dp(this, 10), Ui.dp(this, 16), Ui.dp(this, 6));
         root.addView(folder);
-
-        // Filtro: Todas | En curso | Listas | Fallidas
-        android.widget.HorizontalScrollView hs = new android.widget.HorizontalScrollView(this);
-        hs.setHorizontalScrollBarEnabled(false);
-        LinearLayout chipRow = new LinearLayout(this);
-        chipRow.setPadding(Ui.dp(this, 12), Ui.dp(this, 2), Ui.dp(this, 12), Ui.dp(this, 6));
-        for (int i = 0; i < FILTERS.length; i++) {
-            final int f = i;
-            TextView c = ui.label(this, FILTERS[i], 13, ui.text);
-            c.setGravity(Gravity.CENTER);
-            c.setPadding(Ui.dp(this, 14), 0, Ui.dp(this, 14), 0);
-            c.setOnClickListener(v -> {
-                filter = f;
-                reload();
-            });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38));
-            lp.rightMargin = Ui.dp(this, 8);
-            chipRow.addView(c, lp);
-            chips[i] = c;
-        }
-        hs.addView(chipRow);
-        root.addView(hs);
-        retryAll = ui.accentButton(this, "Reintentar fallidas");
-        retryAll.setOnClickListener(v -> {
-            int n = 0;
-            for (Db.Item it : Db.get(this).items()) {
-                if (it.status == Db.FAILED || it.status == Db.NEEDS_BROWSER) {
-                    DownloadService.command(this, DownloadService.ACT_RESUME, it.id);
-                    n++;
-                }
-            }
-            Toast.makeText(this, n + " descarga(s) se vuelven a intentar", Toast.LENGTH_SHORT).show();
-            filter = 1;
-            reload();
-        });
-        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 46));
-        rlp.setMargins(Ui.dp(this, 16), 0, Ui.dp(this, 16), Ui.dp(this, 6));
-        root.addView(retryAll, rlp);
-        retryAll.setVisibility(View.GONE);
 
         ListView list = new ListView(this);
         list.setDivider(null);
@@ -138,52 +99,13 @@ public class DownloadsActivity extends Activity {
         handler.removeCallbacks(refresher);
     }
 
-    private static final String[] FILTERS = {"Todas", "En curso", "Listas", "Fallidas"};
-    private final TextView[] chips = new TextView[4];
-    private int filter = 0;
-    private android.widget.Button retryAll;
-
-    private static boolean inProgress(Db.Item it) {
-        return it.active() || it.status == Db.PAUSED || it.status == Db.NEEDS_BROWSER;
-    }
-
-    private boolean matches(Db.Item it) {
-        switch (filter) {
-            case 1: return inProgress(it);
-            case 2: return it.status == Db.DONE;
-            case 3: return it.status == Db.FAILED;
-            default: return true;
-        }
-    }
-
     private void reload() {
         rows.clear();
         String lastHeader = null;
         boolean anyActive = false;
-        List<Db.Item> all = Db.get(this).items();
-        int[] counts = new int[4];
-        int retryable = 0;
-        List<Db.Item> items = new ArrayList<>();
-        for (Db.Item it : all) {
-            counts[0]++;
-            if (inProgress(it)) counts[1]++;
-            if (it.status == Db.DONE) counts[2]++;
-            if (it.status == Db.FAILED) counts[3]++;
-            if (it.status == Db.FAILED || it.status == Db.NEEDS_BROWSER) retryable++;
-            if (matches(it)) items.add(it);
-        }
-        for (int i = 0; i < 4; i++) {
-            boolean on = i == filter;
-            chips[i].setText(FILTERS[i] + " " + counts[i]);
-            chips[i].setTextColor(on ? ui.onAccent : (i == 3 && counts[3] > 0 ? 0xFFC62828 : ui.text));
-            chips[i].setBackground(Ui.round(on ? ui.accent : ui.field, Ui.dp(this, 19)));
-        }
-        retryAll.setText(retryable == 1 ? "Reintentar 1 fallida" : "Reintentar " + retryable + " fallidas");
-        retryAll.setVisibility(retryable > 0 && (filter == 0 || filter == 3) ? View.VISIBLE : View.GONE);
-        empty.setText(filter == 3 ? "No hay descargas fallidas." : filter == 2 ? "Todavía no hay descargas listas."
-                : filter == 1 ? "No hay descargas en curso." : "Todavía no hay descargas.\nToca Medios en una página para empezar.");
+        List<Db.Item> items = Db.get(this).items();
         for (Db.Item it : items) {
-            if (inProgress(it)) {
+            if (it.active() || it.status == Db.PAUSED) {
                 if (!anyActive) {
                     rows.add("En curso");
                     anyActive = true;
@@ -192,7 +114,7 @@ public class DownloadsActivity extends Activity {
             }
         }
         for (Db.Item it : items) {
-            if (inProgress(it)) continue;
+            if (it.active() || it.status == Db.PAUSED) continue;
             String h = header(it.finished > 0 ? it.finished : it.created);
             if (!h.equals(lastHeader)) {
                 rows.add(h);
@@ -317,14 +239,6 @@ public class DownloadsActivity extends Activity {
             ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("enlace", it.url));
             Toast.makeText(this, "Enlace copiado", Toast.LENGTH_SHORT).show();
         });
-        if (it.status != Db.DONE && it.status != Db.FAILED) {
-            labels.add("Quitar de la lista");
-            actions.add(() -> {
-                DownloadService.command(this, DownloadService.ACT_CANCEL, it.id);
-                Db.get(this).delete(it.id);
-                reload();
-            });
-        }
         if (it.status == Db.DONE || it.status == Db.FAILED) {
             labels.add("Quitar de la lista (el archivo se queda)");
             actions.add(() -> {
@@ -333,14 +247,6 @@ public class DownloadsActivity extends Activity {
             });
         }
         if (it.status == Db.DONE) {
-            labels.add("Descargar de nuevo (borra este archivo)");
-            actions.add(() -> {
-                Storage.delete(this, it.outUri);
-                Db.get(this).requeue(it);
-                DownloadService.kick(this);
-                Toast.makeText(this, "Se vuelve a descargar", Toast.LENGTH_SHORT).show();
-                reload();
-            });
             labels.add("Borrar archivo del teléfono");
             actions.add(() -> ui.dialog(this).setTitle("¿Borrar el archivo?")
                     .setMessage(it.name + "\n\nSe borra del teléfono y no se puede deshacer.")
@@ -360,56 +266,21 @@ public class DownloadsActivity extends Activity {
     }
 
     private void confirmClear() {
-        final List<Db.Item> all = Db.get(this).items();
-        int failed = 0, pending = 0, done = 0;
-        for (Db.Item it : all) {
-            if (it.status == Db.FAILED) failed++;
-            else if (it.status == Db.DONE) done++;
-            else pending++;
-        }
-        final String[] opts = {
-                "Quitar las fallidas (" + failed + ")",
-                "Cancelar y quitar las pendientes y en curso (" + pending + ")",
-                "Quitar las listas de la lista, los archivos se quedan (" + done + ")",
-                "Borrar las listas y también sus archivos (" + done + ")",
-                "Vaciar todo, los archivos se quedan (" + all.size() + ")"};
-        ui.dialog(this).setTitle("Limpiar descargas").setItems(opts, (d, w) -> {
-            if (w == 3) {
-                ui.dialog(this).setTitle("¿Borrar " + opts[3].replaceAll(".*\\((\\d+)\\)$", "$1") + " archivos del teléfono?")
-                        .setMessage("Se borran los videos descargados de la lista y no se pueden recuperar.")
-                        .setPositiveButton("Borrar archivos", (d2, w2) -> clear(all, 3))
-                        .setNegativeButton("Cancelar", null).show();
-            } else {
-                clear(all, w);
-            }
-        }).setNegativeButton("Cerrar", null).show();
-    }
-
-    private void clear(List<Db.Item> all, int mode) {
-        int n = 0;
-        for (Db.Item it : all) {
-            boolean pending = it.status != Db.DONE && it.status != Db.FAILED;
-            if (mode == 0 && it.status == Db.FAILED) {
-                Db.get(this).delete(it.id);
-                n++;
-            } else if ((mode == 1 || mode == 4) && pending) {
-                DownloadService.command(this, DownloadService.ACT_CANCEL, it.id);
-                Db.get(this).delete(it.id);
-                n++;
-            } else if ((mode == 2 || mode == 4) && it.status == Db.DONE) {
-                Db.get(this).hide(it.id);
-                n++;
-            } else if (mode == 3 && it.status == Db.DONE) {
-                Storage.delete(this, it.outUri);
-                Db.get(this).delete(it.id);
-                n++;
-            } else if (mode == 4 && it.status == Db.FAILED) {
-                Db.get(this).delete(it.id);
-                n++;
-            }
-        }
-        Toast.makeText(this, n + " quitada(s)", Toast.LENGTH_SHORT).show();
-        reload();
+        final CheckBox failed = new CheckBox(ui.dialogContext(this));
+        failed.setText("Incluir descargas que fallaron");
+        failed.setChecked(true);
+        LinearLayout box = new LinearLayout(ui.dialogContext(this));
+        box.setPadding(Ui.dp(this, 20), Ui.dp(this, 8), Ui.dp(this, 20), 0);
+        box.addView(failed);
+        ui.dialog(this).setTitle("¿Borrar la lista de descargas?")
+                .setMessage("Solo se borra el historial de esta pantalla. Tus videos se quedan en la carpeta "
+                        + "y los sigues viendo en Galería o Archivos. Las descargas en curso no se tocan.")
+                .setView(box)
+                .setPositiveButton("Borrar lista", (d, w) -> {
+                    Db.get(this).clearList(failed.isChecked());
+                    reload();
+                })
+                .setNegativeButton("Cancelar", null).show();
     }
 
     private class Adapter extends BaseAdapter {
@@ -503,21 +374,6 @@ public class DownloadsActivity extends Activity {
             view.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             TextView more = ui.label(DownloadsActivity.this, "⋮", 22, ui.muted);
             more.setGravity(Gravity.CENTER);
-            retry = ui.label(DownloadsActivity.this, "Reintentar", 13, ui.onAccent);
-            retry.setGravity(Gravity.CENTER);
-            retry.setTypeface(null, android.graphics.Typeface.BOLD);
-            retry.setPadding(Ui.dp(DownloadsActivity.this, 12), 0, Ui.dp(DownloadsActivity.this, 12), 0);
-            retry.setBackground(Ui.round(ui.accent, Ui.dp(DownloadsActivity.this, 16)));
-            retry.setOnClickListener(v -> {
-                Object o = retry.getTag();
-                if (o instanceof Db.Item) {
-                    DownloadService.command(DownloadsActivity.this, DownloadService.ACT_RESUME, ((Db.Item) o).id);
-                    Toast.makeText(DownloadsActivity.this, "Reintentando…", Toast.LENGTH_SHORT).show();
-                }
-            });
-            LinearLayout.LayoutParams rtl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(DownloadsActivity.this, 36));
-            rtl.leftMargin = Ui.dp(DownloadsActivity.this, 6);
-            view.addView(retry, rtl);
             view.addView(more, new LinearLayout.LayoutParams(Ui.dp(DownloadsActivity.this, 40), Ui.dp(DownloadsActivity.this, 48)));
             view.setTag(this);
             more.setOnClickListener(v -> {
@@ -528,12 +384,9 @@ public class DownloadsActivity extends Activity {
         }
 
         final TextView more;
-        TextView retry;
         final android.widget.ImageView thumb;
 
         void bind(Db.Item it) {
-            retry.setTag(it);
-            retry.setVisibility(it.status == Db.FAILED || it.status == Db.NEEDS_BROWSER ? View.VISIBLE : View.GONE);
             more.setTag(it);
             title.setText(it.name);
             sub.setText(status(it));

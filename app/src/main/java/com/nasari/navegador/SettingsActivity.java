@@ -74,7 +74,6 @@ public class SettingsActivity extends Activity {
                 render();
             }));
         }
-        dl.addView(switchRow("Nombrar como la carpeta", "futbol_0001, futbol_0002… en lugar del título de la página", "nombre_carpeta", true));
         dl.addView(switchRow("Preguntar la carpeta al descargar", "Muestra una ventana para elegir dónde guardar cada vez", "preguntar_carpeta", true));
         dl.addView(switchRow("Descargar solo con Wi‑Fi", "Con datos móviles las descargas esperan en pausa", Prefs.WIFI_ONLY, false));
         dl.addView(switchRow("Convertir a MP4", "Para que se abran en cualquier galería", Prefs.CONVERT_MP4, true));
