@@ -131,7 +131,10 @@ public class DownloadService extends Service {
             else db.setStatus(id, Db.PAUSED, null);
         } else if (ACT_RESUME.equals(action)) {
             retries.remove(id);
-            db.setStatus(id, Db.QUEUED, null);
+            Prefs.get(this).edit().remove("navtry:" + id).apply();
+            Db.Item ri = db.item(id);
+            if (ri != null && ri.status == Db.FAILED) db.requeue(ri);
+            else db.setStatus(id, Db.QUEUED, null);
         } else if (ACT_CANCEL.equals(action)) {
             if (busy.contains(id)) stops.put(id, 2);
             else {
@@ -392,7 +395,8 @@ public class DownloadService extends Service {
 
     private static java.util.List<String> findMedia(String html, String base) {
         java.util.List<String> out = new java.util.ArrayList<>();
-        String h = html.replace("\\/", "/").replace("\\u002F", "/").replace("\\u002f", "/").replace("&amp;", "&");
+        String h = html.replace("\\/", "/").replace("\\u002F", "/").replace("\\u002f", "/").replace("&amp;", "&")
+                .replace("\\u0026", "&").replace("&#38;", "&").replace("&#x2F;", "/").replace("&#47;", "/");
         java.util.regex.Matcher m = ABS_MEDIA.matcher(h);
         while (m.find()) if (!out.contains(m.group())) out.add(m.group());
         m = REL_MEDIA.matcher(h);
@@ -403,6 +407,84 @@ public class DownloadService extends Service {
         java.util.List<String> clean = new java.util.ArrayList<>();
         for (String u : out) if (!AdBlocker.isAd(u, 1)) clean.add(u);
         return clean;
+    }
+
+    private static final String SEGMENT = "(?i).*(/init[^/]*\\.mp4|\\.m4s|[/_-]seg(ment)?[-_]?\\d|[/_-]chunk[-_]?\\d|[/_-]frag(ment)?[-_]?\\d|/range/|[?&](range|bytes)=).*";
+    private static final String WEAK = "(?i).*(preview|thumb|sprite|trailer|teaser|poster|sample|hover|/ads?/).*";
+
+    /**
+     * Revisa cada enlace candidato antes de usarlo: pide los primeros bytes y mira qué manda el servidor.
+     * Descarta páginas de error, pedazos sueltos (init.mp4, segmentos) y clips de muestra; entre los
+     * videos que sí sirven se queda con el más grande. Devuelve null si ninguno sirve.
+     */
+    static String pickValid(java.util.List<String> cands, String referer, String ua) {
+        java.util.List<String> hls = new java.util.ArrayList<>(), files = new java.util.ArrayList<>();
+        for (String u : cands) {
+            if (u == null || u.matches(SEGMENT)) continue;
+            if (u.toLowerCase(Locale.ROOT).contains(".m3u8")) hls.add(u);
+            else files.add(u);
+        }
+        java.util.Collections.sort(hls, (a, b) -> Integer.compare(rank(a), rank(b)));
+        for (int i = 0; i < Math.min(6, hls.size()); i++) {
+            try {
+                String t = Hls.text(hls.get(i), referer, ua);
+                if (t.trim().startsWith("#EXTM3U")) return hls.get(i);
+            } catch (Exception ignored) {
+            }
+        }
+        String best = null;
+        long bestLen = 0;
+        for (int i = 0; i < Math.min(8, files.size()); i++) {
+            long len = mediaSize(files.get(i), referer, ua);
+            if (files.get(i).matches(WEAK)) len = len / 4; // un clip de muestra solo gana si no hay otro
+            if (len > bestLen) {
+                bestLen = len;
+                best = files.get(i);
+            }
+        }
+        return best;
+    }
+
+    private static int rank(String u) {
+        String l = u.toLowerCase(Locale.ROOT);
+        return (l.contains("master") || l.contains("playlist") ? 0 : 1) + (u.matches(WEAK) ? 2 : 0);
+    }
+
+    /** Tamaño del video si el enlace entrega un video de verdad (más de 100 KB), si no 0. */
+    private static long mediaSize(String url, String referer, String ua) {
+        HttpURLConnection c = null;
+        try {
+            c = Hls.open(url, referer, ua);
+            c.setRequestProperty("Range", "bytes=0-4095");
+            int code = c.getResponseCode();
+            if (code >= 400) return 0;
+            String type = c.getContentType() == null ? "" : c.getContentType().toLowerCase(Locale.ROOT);
+            if (type.startsWith("text/") || type.contains("json") || type.contains("xml") || type.contains("javascript")) return 0;
+            long total = -1;
+            String cr = c.getHeaderField("Content-Range");
+            if (cr != null && cr.contains("/")) {
+                try { total = Long.parseLong(cr.substring(cr.lastIndexOf('/') + 1).trim()); } catch (Exception ignored) { }
+            }
+            if (total < 0 && code == 200) total = c.getContentLengthLong();
+            byte[] head = new byte[16];
+            int n = 0;
+            try (InputStream in = c.getInputStream()) {
+                int r;
+                while (n < head.length && (r = in.read(head, n, head.length - n)) > 0) n += r;
+            }
+            boolean looksMedia = n >= 8 && ((head[4] == 'f' && head[5] == 't' && head[6] == 'y' && head[7] == 'p')
+                    || (head[0] == 0x1A && head[1] == 0x45 && head[2] == (byte) 0xDF && head[3] == (byte) 0xA3)
+                    || head[0] == 0x47 || (head[0] == 'F' && head[1] == 'L' && head[2] == 'V')
+                    || (head[4] == 'm' && head[5] == 'o' && head[6] == 'o' && head[7] == 'v')
+                    || (head[4] == 's' && head[5] == 't' && head[6] == 'y' && head[7] == 'p'));
+            if (!looksMedia) return 0;
+            if (total < 0) return 100 * 1024 + 1; // tamaño desconocido pero sí es video
+            return total > 100 * 1024 ? total : 0;
+        } catch (Exception e) {
+            return 0;
+        } finally {
+            if (c != null) c.disconnect();
+        }
     }
 
     private static String bestMedia(java.util.List<String> c) {
@@ -433,7 +515,7 @@ public class DownloadService extends Service {
                 }
             }
         }
-        String pick = bestMedia(found);
+        String pick = pickValid(found, it.url, it.ua);
         if (pick == null) {
             db.setStatus(it.id, Db.NEEDS_BROWSER, "Se revisará con la página abierta en NavNas");
             return;

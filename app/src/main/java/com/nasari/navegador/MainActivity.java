@@ -1973,25 +1973,35 @@ public class MainActivity extends Activity {
             }
         });
 
+        final boolean[] checking = {false};
         finishOne[0] = () -> {
-            if (idx[0] >= pages.size()) return;
-            Db.Item it = pages.get(idx[0]);
-            String pick = null;
+            if (idx[0] >= pages.size() || checking[0]) return;
+            checking[0] = true;
+            final Db.Item it = pages.get(idx[0]);
+            final List<String> cands;
             synchronized (found) {
-                for (String u : found) if (u.toLowerCase(Locale.ROOT).contains("master") && u.toLowerCase(Locale.ROOT).contains(".m3u8")) { pick = u; break; }
-                if (pick == null) for (String u : found) if (u.toLowerCase(Locale.ROOT).contains(".m3u8")) { pick = u; break; }
-                if (pick == null) for (String u : found) { pick = u; break; }
+                cands = new ArrayList<>(found);
             }
-            if (pick != null) {
-                Prefs.get(this).edit().putBoolean("navtry:" + it.id, true).apply();
-                Db.get(this).resolved(it.id, pick, pick.toLowerCase(Locale.ROOT).contains(".m3u8") ? Db.KIND_HLS : Db.KIND_FILE);
-                DownloadService.kick(this);
-                ok[0]++;
-            } else if (!crawlCancel) {
-                Db.get(this).setStatus(it.id, Db.FAILED, "No encontré el video en esta página. Ábrela y descárgalo desde Medios.");
-            }
-            idx[0]++;
-            h.post(next[0]);
+            if (crawlText != null) crawlText.setText("Comprobando el video " + (idx[0] + 1) + " de " + pages.size() + "…");
+            new Thread(() -> {
+                // Probar cada enlace encontrado y quedarse con el que de verdad entrega el video
+                final String pick = cands.isEmpty() ? null : DownloadService.pickValid(cands, it.url, it.ua);
+                h.post(() -> {
+                    if (pick != null) {
+                        Prefs.get(this).edit().putBoolean("navtry:" + it.id, true).apply();
+                        Db.get(this).resolved(it.id, pick, pick.toLowerCase(Locale.ROOT).contains(".m3u8") ? Db.KIND_HLS : Db.KIND_FILE);
+                        DownloadService.kick(this);
+                        ok[0]++;
+                    } else if (!crawlCancel) {
+                        Db.get(this).setStatus(it.id, Db.FAILED, cands.isEmpty()
+                                ? "No encontré el video en esta página. Ábrela y descárgalo desde Medios."
+                                : "La página tiene " + cands.size() + " enlace(s) de video pero ninguno entregó el video completo. Puede estar protegido.");
+                    }
+                    checking[0] = false;
+                    idx[0]++;
+                    next[0].run();
+                });
+            }).start();
         };
 
         next[0] = () -> {
