@@ -88,26 +88,52 @@ public final class Storage {
         ContentResolver r = ctx.getContentResolver();
         String tree = folder == null ? Prefs.get(ctx).getString(Prefs.FOLDER_TREE, null)
                 : (MEDIASTORE.equals(folder) ? null : folder);
+        // Nombres a probar: el normal (acortado), luego con fecha y hora, y al final uno genérico.
+        String ext = "";
+        String base = displayName;
+        int dot = displayName.lastIndexOf('.');
+        if (dot > 0 && displayName.length() - dot <= 6) {
+            ext = displayName.substring(dot);
+            base = displayName.substring(0, dot);
+        }
+        base = base.trim();
+        if (base.length() > 80) base = base.substring(0, 80).trim();
+        if (base.isEmpty()) base = "video";
+        String stamp = new java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(new java.util.Date());
+        String[] names = {base + ext, base + " " + stamp + ext,
+                "NavNas " + stamp + "_" + (int) (Math.random() * 1000) + ext};
+
         Uri dest = null;
-        if (tree != null) {
-            try {
-                Uri treeUri = Uri.parse(tree);
-                Uri parent = DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getTreeDocumentId(treeUri));
-                dest = DocumentsContract.createDocument(r, parent, mime, displayName);
-            } catch (Exception e) {
-                dest = null; // permiso perdido: usar la carpeta predeterminada
-            }
-        }
         boolean mediaStore = false;
-        if (dest == null) {
-            ContentValues cv = new ContentValues();
-            cv.put(MediaStore.Downloads.DISPLAY_NAME, displayName);
-            cv.put(MediaStore.Downloads.MIME_TYPE, mime);
-            cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + DEFAULT_SUBFOLDER);
-            cv.put(MediaStore.Downloads.IS_PENDING, 1);
-            dest = r.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
-            mediaStore = true;
+        Exception last = null;
+        for (String name : names) {
+            if (tree != null) {
+                try {
+                    Uri treeUri = Uri.parse(tree);
+                    Uri parent = DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getTreeDocumentId(treeUri));
+                    dest = DocumentsContract.createDocument(r, parent, mime, name);
+                } catch (Exception e) {
+                    last = e;
+                    dest = null;
+                }
+            }
+            if (dest == null) {
+                try {
+                    ContentValues cv = new ContentValues();
+                    cv.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                    cv.put(MediaStore.Downloads.MIME_TYPE, mime);
+                    cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + DEFAULT_SUBFOLDER);
+                    cv.put(MediaStore.Downloads.IS_PENDING, 1);
+                    dest = r.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                    mediaStore = dest != null;
+                } catch (Exception e) {
+                    last = e;
+                    dest = null;
+                }
+            }
+            if (dest != null) break;
         }
+        if (dest == null && last != null) throw new Exception("No pude crear el archivo: " + last.getMessage());
         if (dest == null) throw new Exception("No pude crear el archivo en la carpeta de descargas");
         try (InputStream in = new FileInputStream(src); OutputStream out = r.openOutputStream(dest, "w")) {
             if (out == null) throw new Exception("No pude escribir en la carpeta");
