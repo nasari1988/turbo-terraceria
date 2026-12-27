@@ -53,7 +53,7 @@ public class DownloadsActivity extends Activity {
         root.setFitsSystemWindows(true);
 
         LinearLayout bar = ui.topBar(this, "Descargas");
-        Button clear = ui.flatButton(this, "Borrar lista", ui.accentText);
+        Button clear = ui.flatButton(this, "Limpiar", ui.accentText);
         clear.setOnClickListener(v -> confirmClear());
         bar.addView(clear, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 48)));
         root.addView(bar);
@@ -317,6 +317,14 @@ public class DownloadsActivity extends Activity {
             ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("enlace", it.url));
             Toast.makeText(this, "Enlace copiado", Toast.LENGTH_SHORT).show();
         });
+        if (it.status != Db.DONE && it.status != Db.FAILED) {
+            labels.add("Quitar de la lista");
+            actions.add(() -> {
+                DownloadService.command(this, DownloadService.ACT_CANCEL, it.id);
+                Db.get(this).delete(it.id);
+                reload();
+            });
+        }
         if (it.status == Db.DONE || it.status == Db.FAILED) {
             labels.add("Quitar de la lista (el archivo se queda)");
             actions.add(() -> {
@@ -352,21 +360,56 @@ public class DownloadsActivity extends Activity {
     }
 
     private void confirmClear() {
-        final CheckBox failed = new CheckBox(ui.dialogContext(this));
-        failed.setText("Incluir descargas que fallaron");
-        failed.setChecked(true);
-        LinearLayout box = new LinearLayout(ui.dialogContext(this));
-        box.setPadding(Ui.dp(this, 20), Ui.dp(this, 8), Ui.dp(this, 20), 0);
-        box.addView(failed);
-        ui.dialog(this).setTitle("¿Borrar la lista de descargas?")
-                .setMessage("Solo se borra el historial de esta pantalla. Tus videos se quedan en la carpeta "
-                        + "y los sigues viendo en Galería o Archivos. Las descargas en curso no se tocan.")
-                .setView(box)
-                .setPositiveButton("Borrar lista", (d, w) -> {
-                    Db.get(this).clearList(failed.isChecked());
-                    reload();
-                })
-                .setNegativeButton("Cancelar", null).show();
+        final List<Db.Item> all = Db.get(this).items();
+        int failed = 0, pending = 0, done = 0;
+        for (Db.Item it : all) {
+            if (it.status == Db.FAILED) failed++;
+            else if (it.status == Db.DONE) done++;
+            else pending++;
+        }
+        final String[] opts = {
+                "Quitar las fallidas (" + failed + ")",
+                "Cancelar y quitar las pendientes y en curso (" + pending + ")",
+                "Quitar las listas de la lista, los archivos se quedan (" + done + ")",
+                "Borrar las listas y también sus archivos (" + done + ")",
+                "Vaciar todo, los archivos se quedan (" + all.size() + ")"};
+        ui.dialog(this).setTitle("Limpiar descargas").setItems(opts, (d, w) -> {
+            if (w == 3) {
+                ui.dialog(this).setTitle("¿Borrar " + opts[3].replaceAll(".*\\((\\d+)\\)$", "$1") + " archivos del teléfono?")
+                        .setMessage("Se borran los videos descargados de la lista y no se pueden recuperar.")
+                        .setPositiveButton("Borrar archivos", (d2, w2) -> clear(all, 3))
+                        .setNegativeButton("Cancelar", null).show();
+            } else {
+                clear(all, w);
+            }
+        }).setNegativeButton("Cerrar", null).show();
+    }
+
+    private void clear(List<Db.Item> all, int mode) {
+        int n = 0;
+        for (Db.Item it : all) {
+            boolean pending = it.status != Db.DONE && it.status != Db.FAILED;
+            if (mode == 0 && it.status == Db.FAILED) {
+                Db.get(this).delete(it.id);
+                n++;
+            } else if ((mode == 1 || mode == 4) && pending) {
+                DownloadService.command(this, DownloadService.ACT_CANCEL, it.id);
+                Db.get(this).delete(it.id);
+                n++;
+            } else if ((mode == 2 || mode == 4) && it.status == Db.DONE) {
+                Db.get(this).hide(it.id);
+                n++;
+            } else if (mode == 3 && it.status == Db.DONE) {
+                Storage.delete(this, it.outUri);
+                Db.get(this).delete(it.id);
+                n++;
+            } else if (mode == 4 && it.status == Db.FAILED) {
+                Db.get(this).delete(it.id);
+                n++;
+            }
+        }
+        Toast.makeText(this, n + " quitada(s)", Toast.LENGTH_SHORT).show();
+        reload();
     }
 
     private class Adapter extends BaseAdapter {

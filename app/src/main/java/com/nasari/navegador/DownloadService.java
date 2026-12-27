@@ -252,13 +252,23 @@ public class DownloadService extends Service {
                 continue;
             }
             cur.set(it.id);
-            stops.remove(it.id);
+            Integer pre = stops.remove(it.id);
+            if (pre != null && pre == 2) {
+                deletePartials(it.id);
+                db.delete(it.id);
+                cur.remove();
+                busy.remove(it.id);
+                continue;
+            }
             if (it.kind == Db.KIND_PAGE) {
                 try {
                     resolvePage(it);
                 } catch (Exception e) {
                     db.setStatus(it.id, Db.NEEDS_BROWSER, "Se revisará con la página abierta en NavNas");
                 } finally {
+                    Integer st = stops.remove(it.id);
+                    if (st != null && st == 2) db.delete(it.id);
+                    else if (st != null && st == 1) db.setStatus(it.id, Db.PAUSED, null);
                     cur.remove();
                     busy.remove(it.id);
                     updateSummary();
